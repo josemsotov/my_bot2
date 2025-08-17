@@ -44,7 +44,7 @@
     </collision>
     <inertial>
       <origin rpy="0 0 0" xyz="-0.35 0 0.2625"/>
-      <mass value="10"/>
+      <mass value="1"/>
       <inertia ixx="0.6497708333333333" ixy="0.0" ixz="0.0" iyy="0.6380208333333333" iyz="0.0" izz="0.8284166666666666"/>
     </inertial>
   </link>
@@ -133,5 +133,7 @@
   </link>
   <gazebo reference="caster_wheel">
     <material>Gazebo/Grey</material>
+    <mu1 value="0.001"/>
+    <mu2 value="0.001"/>
   </gazebo>
 </robot>
