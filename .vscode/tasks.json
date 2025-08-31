@@ -1,0 +1,14 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Run Python Interface",
+			"type": "shell",
+			"command": "python",
+			"args": [
+				"\"${workspaceFolder}/python/interface.py\""
+			],
+			"group": "run"
+		}
+	]
+}
