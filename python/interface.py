@@ -47,13 +47,25 @@ class MotorControlGUI:
         self.speed_lh_data = deque(maxlen=self.max_data_points)
         self.speed_rh_data = deque(maxlen=self.max_data_points)
         
-        # --- Nuevos datos de Hall Sensors ---
+        # --- Nuevos datos de Hall Sensors y PID ---
         self.rpm_lh_data = deque(maxlen=self.max_data_points)
         self.rpm_rh_data = deque(maxlen=self.max_data_points)
         self.kmh_lh_data = deque(maxlen=self.max_data_points)
         self.kmh_rh_data = deque(maxlen=self.max_data_points)
         self.pulses_lh_data = deque(maxlen=self.max_data_points)
         self.pulses_rh_data = deque(maxlen=self.max_data_points)
+        
+        # --- Datos PID ---
+        self.pid_enabled_data = deque(maxlen=self.max_data_points)
+        self.target_lh_data = deque(maxlen=self.max_data_points)
+        self.target_rh_data = deque(maxlen=self.max_data_points)
+        self.feedback_lh_data = deque(maxlen=self.max_data_points)
+        self.feedback_rh_data = deque(maxlen=self.max_data_points)
+        self.error_lh_data = deque(maxlen=self.max_data_points)
+        self.error_rh_data = deque(maxlen=self.max_data_points)
+        
+        # --- Datos de Seguridad ---
+        self.safety_stop_data = deque(maxlen=self.max_data_points)
         
         self.start_time = time.time()
 
@@ -76,7 +88,14 @@ class MotorControlGUI:
             'rpm_lh': tk.StringVar(value="N/A"), 'rpm_rh': tk.StringVar(value="N/A"),
             'kmh_lh': tk.StringVar(value="N/A"), 'kmh_rh': tk.StringVar(value="N/A"),
             'pulses_lh': tk.StringVar(value="N/A"), 'pulses_rh': tk.StringVar(value="N/A"),
-            'speed_lh': tk.StringVar(value="N/A"), 'speed_rh': tk.StringVar(value="N/A")
+            'speed_lh': tk.StringVar(value="N/A"), 'speed_rh': tk.StringVar(value="N/A"),
+            # Variables PID
+            'pid_enabled': tk.StringVar(value="No"), 'target_lh': tk.StringVar(value="N/A"),
+            'target_rh': tk.StringVar(value="N/A"), 'feedback_lh': tk.StringVar(value="N/A"),
+            'feedback_rh': tk.StringVar(value="N/A"), 'error_lh': tk.StringVar(value="N/A"),
+            'error_rh': tk.StringVar(value="N/A"),
+            # Variable de Seguridad
+            'safety_stop': tk.StringVar(value="No")
         }
         self.pin_states = {
             'pwm_lh': tk.StringVar(value="0"), 'dir_lh': tk.StringVar(value="LOW"),
@@ -193,6 +212,50 @@ class MotorControlGUI:
         ttk.Checkbutton(settings_frame, text="Invertir Dir. LH", variable=self.invert_dir_lh, command=lambda: self.send_inversion_command('L')).pack(anchor="w")
         ttk.Checkbutton(settings_frame, text="Invertir Dir. RH", variable=self.invert_dir_rh, command=lambda: self.send_inversion_command('R')).pack(anchor="w")
         
+        # --- Control PID ---
+        ttk.Separator(settings_frame, orient='horizontal').pack(fill="x", pady=(10, 5))
+        ttk.Label(settings_frame, text="Control PID:", font=font.Font(weight="bold")).pack(anchor="w")
+        
+        pid_control_frame = ttk.Frame(settings_frame)
+        pid_control_frame.pack(fill="x", pady=(5, 0))
+        ttk.Button(pid_control_frame, text="PID ON", command=self.enable_pid).pack(side="left", padx=(0,5))
+        ttk.Button(pid_control_frame, text="PID OFF", command=self.disable_pid).pack(side="left", padx=5)
+        
+        # Target controls
+        target_frame = ttk.Frame(settings_frame)
+        target_frame.pack(fill="x", pady=(5, 0))
+        ttk.Label(target_frame, text="Target LH:").pack(side="left")
+        self.target_lh_entry = ttk.Entry(target_frame, width=6)
+        self.target_lh_entry.pack(side="left", padx=(5, 10))
+        self.target_lh_entry.insert(0, "15.0")
+        
+        ttk.Label(target_frame, text="Target RH:").pack(side="left")
+        self.target_rh_entry = ttk.Entry(target_frame, width=6)
+        self.target_rh_entry.pack(side="left", padx=(5, 10))
+        self.target_rh_entry.insert(0, "15.0")
+        
+        ttk.Button(target_frame, text="Set Target", command=self.set_pid_target).pack(side="left", padx=(5, 0))
+        
+        # PID tuning
+        tune_frame = ttk.Frame(settings_frame)
+        tune_frame.pack(fill="x", pady=(5, 0))
+        ttk.Label(tune_frame, text="Kp:").pack(side="left")
+        self.kp_entry = ttk.Entry(tune_frame, width=6)
+        self.kp_entry.pack(side="left", padx=(2, 5))
+        self.kp_entry.insert(0, "0.15")
+        
+        ttk.Label(tune_frame, text="Ki:").pack(side="left")
+        self.ki_entry = ttk.Entry(tune_frame, width=6)
+        self.ki_entry.pack(side="left", padx=(2, 5))
+        self.ki_entry.insert(0, "0.7")
+        
+        ttk.Label(tune_frame, text="Kd:").pack(side="left")
+        self.kd_entry = ttk.Entry(tune_frame, width=6)
+        self.kd_entry.pack(side="left", padx=(2, 5))
+        self.kd_entry.insert(0, "0.001")
+        
+        ttk.Button(tune_frame, text="Tune", command=self.tune_pid).pack(side="left", padx=(5, 0))
+        
         # --- Control por teclado ---
         ttk.Separator(settings_frame, orient='horizontal').pack(fill="x", pady=(10, 5))
         ttk.Label(settings_frame, text="Control por Teclado:", font=font.Font(weight="bold")).pack(anchor="w")
@@ -248,6 +311,27 @@ class MotorControlGUI:
         
         for i, pin in enumerate(['pwm_rh', 'dir_rh', 'stop_rh', 'brake_rh']):
             ttk.Label(frame, textvariable=self.pin_states[pin]).grid(row=i+7, column=2, padx=5, pady=2)
+            
+        # Separador para sección PID
+        ttk.Separator(frame, orient='horizontal').grid(row=11, column=0, columnspan=4, sticky="ew", pady=10)
+        
+        # Sección de información PID
+        ttk.Label(frame, text="Información Control PID", style="Header.TLabel").grid(row=12, column=0, columnspan=4, pady=(5,5))
+        
+        pid_labels = ["PID Activo:", "Target:", "Feedback:", "Error:"]
+        pid_vars_lh = [self.telemetry_vars['pid_enabled'], self.telemetry_vars['target_lh'], 
+                       self.telemetry_vars['feedback_lh'], self.telemetry_vars['error_lh']]
+        pid_vars_rh = [self.telemetry_vars['pid_enabled'], self.telemetry_vars['target_rh'],
+                       self.telemetry_vars['feedback_rh'], self.telemetry_vars['error_rh']]
+        
+        for i, label in enumerate(pid_labels):
+            ttk.Label(frame, text=label).grid(row=i+13, column=0, sticky="w", padx=5, pady=2)
+            if i == 0:  # PID Activo se muestra solo una vez
+                ttk.Label(frame, textvariable=pid_vars_lh[i]).grid(row=i+13, column=1, columnspan=3, sticky="w", padx=5, pady=2)
+            else:
+                ttk.Label(frame, textvariable=pid_vars_lh[i]).grid(row=i+13, column=1, sticky="e", padx=5, pady=2)
+                ttk.Label(frame, text=label).grid(row=i+13, column=2, sticky="w", padx=20, pady=2)
+                ttk.Label(frame, textvariable=pid_vars_rh[i]).grid(row=i+13, column=3, sticky="e", padx=5, pady=2)
 
     def update_pin_status_table(self, command, speed=0):
         # NO resetear PWM actual ya que viene desde la telemetría real del Arduino
@@ -399,12 +483,12 @@ class MotorControlGUI:
         ports = [port.device for port in serial.tools.list_ports.comports()]
         self.port_combobox['values'] = ports
         if ports:
-            # Set COM12 as default if available, since Arduino is on COM12
-            if "COM12" in ports:
-                self.port_combobox.set("COM12")
-            # Fallback to COM6 if COM12 not available
-            elif "COM6" in ports:
+            # Set COM6 as default if available, since Arduino is on COM6
+            if "COM6" in ports:
                 self.port_combobox.set("COM6")
+            # Fallback to COM12 if COM6 not available
+            elif "COM12" in ports:
+                self.port_combobox.set("COM12")
             else:
                 self.port_combobox.set(ports[0])
 
@@ -866,7 +950,136 @@ class MotorControlGUI:
                             line = line[5:]  # Remover "DATA,"
                         
                         parts = line.split(',')
-                        if len(parts) >= 8:  # Nuevo formato extendido
+                        if len(parts) >= 17:  # Nuevo formato con PID y seguridad
+                            try:
+                                (pwm_lh, pwm_rh, rpm_lh, rpm_rh, kmh_lh, kmh_rh, pulses_lh, pulses_rh, 
+                                 pid_enabled, target_lh, target_rh, feedback_lh, feedback_rh, error_lh, error_rh, safety_stop) = parts[:16]
+                                
+                                # Validar que son números
+                                pwm_lh_val = int(pwm_lh)
+                                pwm_rh_val = int(pwm_rh)
+                                rpm_lh_val = float(rpm_lh)
+                                rpm_rh_val = float(rpm_rh)
+                                kmh_lh_val = float(kmh_lh)
+                                kmh_rh_val = float(kmh_rh)
+                                pulses_lh_val = int(pulses_lh)
+                                pulses_rh_val = int(pulses_rh)
+                                pid_enabled_val = int(pid_enabled)
+                                target_lh_val = float(target_lh)
+                                target_rh_val = float(target_rh)
+                                feedback_lh_val = float(feedback_lh)
+                                feedback_rh_val = float(feedback_rh)
+                                error_lh_val = float(error_lh)
+                                error_rh_val = float(error_rh)
+                                safety_stop_val = int(safety_stop)
+                                
+                                # Actualizar datos para gráficos
+                                with self.data_lock:
+                                    self.pwm_lh_data.append(pwm_lh_val)
+                                    self.pwm_rh_data.append(pwm_rh_val)
+                                    self.rpm_lh_data.append(rpm_lh_val)
+                                    self.rpm_rh_data.append(rpm_rh_val)
+                                    self.kmh_lh_data.append(kmh_lh_val)
+                                    self.kmh_rh_data.append(kmh_rh_val)
+                                    self.pulses_lh_data.append(pulses_lh_val)
+                                    self.pulses_rh_data.append(pulses_rh_val)
+                                    # Datos PID y Seguridad
+                                    self.pid_enabled_data.append(pid_enabled_val)
+                                    self.target_lh_data.append(target_lh_val)
+                                    self.target_rh_data.append(target_rh_val)
+                                    self.feedback_lh_data.append(feedback_lh_val)
+                                    self.feedback_rh_data.append(feedback_rh_val)
+                                    self.error_lh_data.append(error_lh_val)
+                                    self.error_rh_data.append(error_rh_val)
+                                    self.safety_stop_data.append(safety_stop_val)
+                                    self.time_data.append(time.time())
+                                    
+                                    # Mantener solo los últimos 100 puntos
+                                    max_points = 100
+                                    for data_list in [self.pwm_lh_data, self.pwm_rh_data, self.rpm_lh_data, 
+                                                    self.rpm_rh_data, self.kmh_lh_data, self.kmh_rh_data,
+                                                    self.pulses_lh_data, self.pulses_rh_data, 
+                                                    self.pid_enabled_data, self.target_lh_data, self.target_rh_data,
+                                                    self.feedback_lh_data, self.feedback_rh_data, 
+                                                    self.error_lh_data, self.error_rh_data, self.safety_stop_data, self.time_data]:
+                                        if len(data_list) > max_points:
+                                            data_list[:] = data_list[-max_points:]
+                                
+                                # Actualizar labels en tiempo real
+                                self.root.after(0, self.update_telemetry_labels_with_safety, 
+                                               pwm_lh_val, pwm_rh_val, rpm_lh_val, rpm_rh_val, 
+                                               kmh_lh_val, kmh_rh_val, pulses_lh_val, pulses_rh_val,
+                                               pid_enabled_val, target_lh_val, target_rh_val, 
+                                               feedback_lh_val, feedback_rh_val, error_lh_val, error_rh_val,
+                                               safety_stop_val)
+                                               
+                            except ValueError as e:
+                                print(f"Error parsing safety telemetry: {e}")
+                                
+                        elif len(parts) >= 16:  # Formato PID sin seguridad (compatibilidad)
+                            try:
+                                (pwm_lh, pwm_rh, rpm_lh, rpm_rh, kmh_lh, kmh_rh, pulses_lh, pulses_rh, 
+                                 pid_enabled, target_lh, target_rh, feedback_lh, feedback_rh, error_lh, error_rh) = parts[:15]
+                                
+                                # Validar que son números
+                                pwm_lh_val = int(pwm_lh)
+                                pwm_rh_val = int(pwm_rh)
+                                rpm_lh_val = float(rpm_lh)
+                                rpm_rh_val = float(rpm_rh)
+                                kmh_lh_val = float(kmh_lh)
+                                kmh_rh_val = float(kmh_rh)
+                                pulses_lh_val = int(pulses_lh)
+                                pulses_rh_val = int(pulses_rh)
+                                pid_enabled_val = int(pid_enabled)
+                                target_lh_val = float(target_lh)
+                                target_rh_val = float(target_rh)
+                                feedback_lh_val = float(feedback_lh)
+                                feedback_rh_val = float(feedback_rh)
+                                error_lh_val = float(error_lh)
+                                error_rh_val = float(error_rh)
+                                
+                                # Actualizar datos para gráficos
+                                with self.data_lock:
+                                    self.pwm_lh_data.append(pwm_lh_val)
+                                    self.pwm_rh_data.append(pwm_rh_val)
+                                    self.rpm_lh_data.append(rpm_lh_val)
+                                    self.rpm_rh_data.append(rpm_rh_val)
+                                    self.kmh_lh_data.append(kmh_lh_val)
+                                    self.kmh_rh_data.append(kmh_rh_val)
+                                    self.pulses_lh_data.append(pulses_lh_val)
+                                    self.pulses_rh_data.append(pulses_rh_val)
+                                    # Nuevos datos PID
+                                    self.pid_enabled_data.append(pid_enabled_val)
+                                    self.target_lh_data.append(target_lh_val)
+                                    self.target_rh_data.append(target_rh_val)
+                                    self.feedback_lh_data.append(feedback_lh_val)
+                                    self.feedback_rh_data.append(feedback_rh_val)
+                                    self.error_lh_data.append(error_lh_val)
+                                    self.error_rh_data.append(error_rh_val)
+                                    self.time_data.append(time.time())
+                                    
+                                    # Mantener solo los últimos 100 puntos
+                                    max_points = 100
+                                    for data_list in [self.pwm_lh_data, self.pwm_rh_data, self.rpm_lh_data, 
+                                                    self.rpm_rh_data, self.kmh_lh_data, self.kmh_rh_data,
+                                                    self.pulses_lh_data, self.pulses_rh_data, 
+                                                    self.pid_enabled_data, self.target_lh_data, self.target_rh_data,
+                                                    self.feedback_lh_data, self.feedback_rh_data, 
+                                                    self.error_lh_data, self.error_rh_data, self.time_data]:
+                                        if len(data_list) > max_points:
+                                            data_list[:] = data_list[-max_points:]
+                                
+                                # Actualizar labels en tiempo real
+                                self.root.after(0, self.update_telemetry_labels_with_pid, 
+                                               pwm_lh_val, pwm_rh_val, rpm_lh_val, rpm_rh_val, 
+                                               kmh_lh_val, kmh_rh_val, pulses_lh_val, pulses_rh_val,
+                                               pid_enabled_val, target_lh_val, target_rh_val, 
+                                               feedback_lh_val, feedback_rh_val, error_lh_val, error_rh_val)
+                                               
+                            except ValueError as e:
+                                print(f"Error parsing PID telemetry: {e}")
+                                
+                        elif len(parts) >= 8:  # Formato extendido sin PID (compatibilidad)
                             try:
                                 pwm_lh, pwm_rh, rpm_lh, rpm_rh, kmh_lh, kmh_rh, pulses_lh, pulses_rh = parts[:8]
                                 # Validar que son números
@@ -1332,6 +1545,150 @@ class MotorControlGUI:
                     
         except Exception as e:
             print(f"Error updating telemetry labels: {e}")
+
+    def update_telemetry_labels_with_pid(self, pwm_lh, pwm_rh, rpm_lh, rpm_rh, kmh_lh, kmh_rh, pulses_lh, pulses_rh,
+                                        pid_enabled, target_lh, target_rh, feedback_lh, feedback_rh, error_lh, error_rh):
+        """Actualizar labels de telemetría con datos extendidos y PID"""
+        try:
+            # Actualizar PWM (valores existentes)
+            if hasattr(self, 'pin_states'):
+                self.pin_states['pwm_lh'].set(str(pwm_lh))
+                self.pin_states['pwm_rh'].set(str(pwm_rh))
+            
+            # Actualizar telemetría extendida si existe
+            if hasattr(self, 'telemetry_vars'):
+                # Actualizar RPM
+                if 'rpm_lh' in self.telemetry_vars:
+                    self.telemetry_vars['rpm_lh'].set(f"{rpm_lh:.1f}")
+                if 'rpm_rh' in self.telemetry_vars:
+                    self.telemetry_vars['rpm_rh'].set(f"{rpm_rh:.1f}")
+                
+                # Actualizar km/h
+                if 'kmh_lh' in self.telemetry_vars:
+                    self.telemetry_vars['kmh_lh'].set(f"{kmh_lh:.2f}")
+                if 'kmh_rh' in self.telemetry_vars:
+                    self.telemetry_vars['kmh_rh'].set(f"{kmh_rh:.2f}")
+                
+                # Actualizar pulsos
+                if 'pulses_lh' in self.telemetry_vars:
+                    self.telemetry_vars['pulses_lh'].set(str(pulses_lh))
+                if 'pulses_rh' in self.telemetry_vars:
+                    self.telemetry_vars['pulses_rh'].set(str(pulses_rh))
+                
+                # Actualizar datos PID
+                if 'pid_enabled' in self.telemetry_vars:
+                    self.telemetry_vars['pid_enabled'].set("Sí" if pid_enabled else "No")
+                if 'target_lh' in self.telemetry_vars:
+                    self.telemetry_vars['target_lh'].set(f"{target_lh:.1f}")
+                if 'target_rh' in self.telemetry_vars:
+                    self.telemetry_vars['target_rh'].set(f"{target_rh:.1f}")
+                if 'feedback_lh' in self.telemetry_vars:
+                    self.telemetry_vars['feedback_lh'].set(f"{feedback_lh:.2f}")
+                if 'feedback_rh' in self.telemetry_vars:
+                    self.telemetry_vars['feedback_rh'].set(f"{feedback_rh:.2f}")
+                if 'error_lh' in self.telemetry_vars:
+                    self.telemetry_vars['error_lh'].set(f"{error_lh:.2f}")
+                if 'error_rh' in self.telemetry_vars:
+                    self.telemetry_vars['error_rh'].set(f"{error_rh:.2f}")
+                    
+        except Exception as e:
+            print(f"Error updating PID telemetry labels: {e}")
+
+    def update_telemetry_labels_with_safety(self, pwm_lh, pwm_rh, rpm_lh, rpm_rh, kmh_lh, kmh_rh, pulses_lh, pulses_rh,
+                                            pid_enabled, target_lh, target_rh, feedback_lh, feedback_rh, error_lh, error_rh, safety_stop):
+        """Actualizar labels de telemetría con datos extendidos, PID y seguridad"""
+        try:
+            # Actualizar PWM (valores existentes)
+            if hasattr(self, 'pin_states'):
+                self.pin_states['pwm_lh'].set(str(pwm_lh))
+                self.pin_states['pwm_rh'].set(str(pwm_rh))
+            
+            # Actualizar telemetría extendida si existe
+            if hasattr(self, 'telemetry_vars'):
+                # Actualizar RPM
+                if 'rpm_lh' in self.telemetry_vars:
+                    self.telemetry_vars['rpm_lh'].set(f"{rpm_lh:.1f}")
+                if 'rpm_rh' in self.telemetry_vars:
+                    self.telemetry_vars['rpm_rh'].set(f"{rpm_rh:.1f}")
+                
+                # Actualizar km/h
+                if 'kmh_lh' in self.telemetry_vars:
+                    self.telemetry_vars['kmh_lh'].set(f"{kmh_lh:.2f}")
+                if 'kmh_rh' in self.telemetry_vars:
+                    self.telemetry_vars['kmh_rh'].set(f"{kmh_rh:.2f}")
+                
+                # Actualizar pulsos
+                if 'pulses_lh' in self.telemetry_vars:
+                    self.telemetry_vars['pulses_lh'].set(str(pulses_lh))
+                if 'pulses_rh' in self.telemetry_vars:
+                    self.telemetry_vars['pulses_rh'].set(str(pulses_rh))
+                
+                # Actualizar datos PID
+                if 'pid_enabled' in self.telemetry_vars:
+                    self.telemetry_vars['pid_enabled'].set("Sí" if pid_enabled else "No")
+                if 'target_lh' in self.telemetry_vars:
+                    self.telemetry_vars['target_lh'].set(f"{target_lh:.1f}")
+                if 'target_rh' in self.telemetry_vars:
+                    self.telemetry_vars['target_rh'].set(f"{target_rh:.1f}")
+                if 'feedback_lh' in self.telemetry_vars:
+                    self.telemetry_vars['feedback_lh'].set(f"{feedback_lh:.2f}")
+                if 'feedback_rh' in self.telemetry_vars:
+                    self.telemetry_vars['feedback_rh'].set(f"{feedback_rh:.2f}")
+                if 'error_lh' in self.telemetry_vars:
+                    self.telemetry_vars['error_lh'].set(f"{error_lh:.2f}")
+                if 'error_rh' in self.telemetry_vars:
+                    self.telemetry_vars['error_rh'].set(f"{error_rh:.2f}")
+                
+                # Actualizar estado de seguridad
+                if 'safety_stop' in self.telemetry_vars:
+                    safety_text = "🚨 ACTIVO" if safety_stop else "✅ Normal"
+                    self.telemetry_vars['safety_stop'].set(safety_text)
+                    
+        except Exception as e:
+            print(f"Error updating safety telemetry labels: {e}")
+
+    def enable_pid(self):
+        """Activar control PID"""
+        try:
+            target_lh = float(self.target_lh_entry.get())
+            target_rh = float(self.target_rh_entry.get())
+            command = f"PID_ON,{target_lh},{target_rh}"
+            self.send_robot_command(command)
+        except ValueError:
+            print("Error: Valores de target inválidos")
+
+    def disable_pid(self):
+        """Desactivar control PID"""
+        self.send_robot_command("PID_OFF")
+
+    def set_pid_target(self):
+        """Cambiar target del PID"""
+        try:
+            target_lh = float(self.target_lh_entry.get())
+            target_rh = float(self.target_rh_entry.get())
+            command = f"PID_TARGET,{target_lh},{target_rh}"
+            self.send_robot_command(command)
+        except ValueError:
+            print("Error: Valores de target inválidos")
+
+    def tune_pid(self):
+        """Ajustar parámetros PID"""
+        try:
+            kp = float(self.kp_entry.get())
+            ki = float(self.ki_entry.get())
+            kd = float(self.kd_entry.get())
+            command = f"PID_TUNE,{kp},{ki},{kd}"
+            self.send_robot_command(command)
+        except ValueError:
+            print("Error: Valores de PID inválidos")
+
+    def check_watchdog_status(self):
+        """Verificar estado del sistema de seguridad"""
+        self.send_robot_command("WATCHDOG_STATUS")
+
+    def reset_safety_system(self):
+        """Resetear sistema de seguridad manualmente"""
+        self.send_robot_command("RESET_SAFETY")
 
     def on_closing(self):
         # Cancelar timer de teclado si está activo
