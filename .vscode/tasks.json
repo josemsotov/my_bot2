@@ -9,6 +9,34 @@
 				"\"${workspaceFolder}/python/interface.py\""
 			],
 			"group": "run"
+		},
+		{
+			"label": "Upload Arduino with Ramp",
+			"type": "shell",
+			"command": "C:/Users/Laptop/.platformio/penv/Scripts/platformio.exe",
+			"args": [
+				"run",
+				"-e",
+				"uno",
+				"--target",
+				"upload"
+			],
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Upload Fixed Ramp",
+			"type": "shell",
+			"command": "C:/Users/Laptop/.platformio/penv/Scripts/platformio.exe",
+			"args": [
+				"run",
+				"-e",
+				"uno",
+				"--target",
+				"upload"
+			],
+			"problemMatcher": [],
+			"group": "build"
 		}
 	]
 }

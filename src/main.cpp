@@ -19,6 +19,14 @@ unsigned long last_data_time = 0;
 int current_pwm_lh = 0;
 int current_pwm_rh = 0;
 
+// --- Variables para rampa de aceleración ---
+int target_pwm_lh = 0;
+int target_pwm_rh = 0;
+unsigned long last_ramp_time = 0;
+bool ramp_active = false;
+#define RAMP_STEP 5      // Incremento por paso
+#define RAMP_DELAY 50    // ms entre pasos
+
 void stopMotors() {
   digitalWrite(BRAKE_LH, HIGH);
   digitalWrite(BRAKE_RH, HIGH);
@@ -30,23 +38,43 @@ void stopMotors() {
   digitalWrite(REV_RH, LOW);
   current_pwm_lh = 0;
   current_pwm_rh = 0;
+  target_pwm_lh = 0;
+  target_pwm_rh = 0;
+  ramp_active = false;
 }
 
-void setMotor(int pin_pwm, int pin_fwd, int pin_rev, int pin_brake, int pwm_val, bool forward) {
-  digitalWrite(pin_brake, LOW);
-  if (pwm_val == 0) {
-    digitalWrite(pin_fwd, LOW);
-    digitalWrite(pin_rev, LOW);
-    analogWrite(pin_pwm, 0);
-  } else {
-    if (forward) {
-      digitalWrite(pin_fwd, HIGH);
-      digitalWrite(pin_rev, LOW);
-    } else {
-      digitalWrite(pin_fwd, LOW);
-      digitalWrite(pin_rev, HIGH);
+void updateRamp() {
+  if (!ramp_active) return;
+  
+  if (millis() - last_ramp_time >= RAMP_DELAY) {
+    last_ramp_time = millis();
+    bool ramp_complete = true;
+    
+    // Actualizar PWM LH
+    if (current_pwm_lh < target_pwm_lh) {
+      current_pwm_lh = min(current_pwm_lh + RAMP_STEP, target_pwm_lh);
+      ramp_complete = false;
+    } else if (current_pwm_lh > target_pwm_lh) {
+      current_pwm_lh = max(current_pwm_lh - RAMP_STEP, target_pwm_lh);
+      ramp_complete = false;
     }
-    analogWrite(pin_pwm, pwm_val);
+    
+    // Actualizar PWM RH
+    if (current_pwm_rh < target_pwm_rh) {
+      current_pwm_rh = min(current_pwm_rh + RAMP_STEP, target_pwm_rh);
+      ramp_complete = false;
+    } else if (current_pwm_rh > target_pwm_rh) {
+      current_pwm_rh = max(current_pwm_rh - RAMP_STEP, target_pwm_rh);
+      ramp_complete = false;
+    }
+    
+    // Aplicar PWM actual a los motores
+    analogWrite(PWM_LH, current_pwm_lh);
+    analogWrite(PWM_RH, current_pwm_rh);
+    
+    if (ramp_complete) {
+      ramp_active = false;
+    }
   }
 }
 
@@ -68,6 +96,9 @@ void setup() {
 }
 
 void loop() {
+  // Actualizar rampa de aceleración
+  updateRamp();
+  
   // Enviar mensaje de vida cada segundo
   static unsigned long last_heartbeat = 0;
   if (millis() - last_heartbeat >= 1000) {
@@ -89,33 +120,84 @@ void loop() {
     if (cmd == "PING") {
       btSerial.println("READY");
     } else if (cmd == "FORWARD" || cmd.startsWith("FORWARD,")) {
-      // Manejar FORWARD con PWM variable
+      // Configurar dirección FORWARD
+      digitalWrite(BRAKE_LH, LOW);
+      digitalWrite(BRAKE_RH, LOW);
+      digitalWrite(FWD_LH, HIGH);
+      digitalWrite(REV_LH, LOW);
+      digitalWrite(FWD_RH, HIGH);
+      digitalWrite(REV_RH, LOW);
+      
+      // Manejar FORWARD con PWM variable y rampa suave
       if (cmd.startsWith("FORWARD,")) {
-        int pwm_value = cmd.substring(8).toInt(); // Extraer PWM después de "FORWARD,"
-        if (pwm_value >= 50 && pwm_value <= 255) {
-          current_pwm_lh = pwm_value; 
-          current_pwm_rh = pwm_value;
+        int pwm_value = cmd.substring(8).toInt();
+        if (pwm_value >= 0 && pwm_value <= 255) {
+          target_pwm_lh = pwm_value; 
+          target_pwm_rh = pwm_value;
         } else {
-          current_pwm_lh = 200; // Valor por defecto
-          current_pwm_rh = 200;
+          target_pwm_lh = 200;
+          target_pwm_rh = 200;
         }
       } else {
-        current_pwm_lh = 200; current_pwm_rh = 200; // FORWARD sin parámetro
+        target_pwm_lh = 200; 
+        target_pwm_rh = 200;
       }
-      setMotor(PWM_LH, FWD_LH, REV_LH, BRAKE_LH, current_pwm_lh, true);
-      setMotor(PWM_RH, FWD_RH, REV_RH, BRAKE_RH, current_pwm_rh, true);
-    } else if (cmd == "BACKWARD") {
-      current_pwm_lh = 150; current_pwm_rh = 150;
-      setMotor(PWM_LH, FWD_LH, REV_LH, BRAKE_LH, current_pwm_lh, false);
-      setMotor(PWM_RH, FWD_RH, REV_RH, BRAKE_RH, current_pwm_rh, false);
+      ramp_active = true;
+      last_ramp_time = millis();
+    } else if (cmd.startsWith("BACKWARD")) {
+      // Configurar dirección BACKWARD
+      digitalWrite(BRAKE_LH, LOW);
+      digitalWrite(BRAKE_RH, LOW);
+      digitalWrite(FWD_LH, LOW);
+      digitalWrite(REV_LH, HIGH);
+      digitalWrite(FWD_RH, LOW);
+      digitalWrite(REV_RH, HIGH);
+      
+      int speed = 150;
+      if (cmd.indexOf(',') > 0) {
+        speed = cmd.substring(cmd.indexOf(',') + 1).toInt();
+        speed = constrain(speed, 0, 255);
+      }
+      target_pwm_lh = speed; 
+      target_pwm_rh = speed;
+      ramp_active = true;
+      last_ramp_time = millis();
     } else if (cmd.startsWith("LEFT")) {
-      current_pwm_lh = 100; current_pwm_rh = 180;
-      setMotor(PWM_LH, FWD_LH, REV_LH, BRAKE_LH, current_pwm_lh, false);
-      setMotor(PWM_RH, FWD_RH, REV_RH, BRAKE_RH, current_pwm_rh, true);
+      // Configurar dirección LEFT (LH reversa, RH forward)
+      digitalWrite(BRAKE_LH, LOW);
+      digitalWrite(BRAKE_RH, LOW);
+      digitalWrite(FWD_LH, LOW);
+      digitalWrite(REV_LH, HIGH);
+      digitalWrite(FWD_RH, HIGH);
+      digitalWrite(REV_RH, LOW);
+      
+      int speed = 150;
+      if (cmd.indexOf(',') > 0) {
+        speed = cmd.substring(cmd.indexOf(',') + 1).toInt();
+        speed = constrain(speed, 0, 255);
+      }
+      target_pwm_lh = speed / 2; 
+      target_pwm_rh = speed;
+      ramp_active = true;
+      last_ramp_time = millis();
     } else if (cmd.startsWith("RIGHT")) {
-      current_pwm_lh = 180; current_pwm_rh = 100;
-      setMotor(PWM_LH, FWD_LH, REV_LH, BRAKE_LH, current_pwm_lh, true);
-      setMotor(PWM_RH, FWD_RH, REV_RH, BRAKE_RH, current_pwm_rh, false);
+      // Configurar dirección RIGHT (LH forward, RH reversa)
+      digitalWrite(BRAKE_LH, LOW);
+      digitalWrite(BRAKE_RH, LOW);
+      digitalWrite(FWD_LH, HIGH);
+      digitalWrite(REV_LH, LOW);
+      digitalWrite(FWD_RH, LOW);
+      digitalWrite(REV_RH, HIGH);
+      
+      int speed = 150;
+      if (cmd.indexOf(',') > 0) {
+        speed = cmd.substring(cmd.indexOf(',') + 1).toInt();
+        speed = constrain(speed, 0, 255);
+      }
+      target_pwm_lh = speed; 
+      target_pwm_rh = speed / 2;
+      ramp_active = true;
+      last_ramp_time = millis();
     } else if (cmd == "STOP") {
       stopMotors();
     }
