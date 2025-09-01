@@ -16,7 +16,45 @@ Sistema de control para robot diferencial con dos motores de hoverboard mediante
 - **Arduino Uno** con firmware de control
 - **LinkSprite Bluetooth Classic** (pines 4,5)
 - **2x Motores hoverboard** con drivers ZS-X11H
+- **2x Hall Sensors** (pines 2,3 - interrupciones INT0/INT1)
 - **Configuración:** Arduino 38400 ↔ Bluetooth ↔ PC 9600
+
+## 🔌 Tabla de Conexiones
+
+### 📡 Comunicación Bluetooth
+| Componente | Pin Arduino | Descripción |
+|------------|-------------|-------------|
+| **Bluetooth RX** | **Pin 4** | Recepción datos |
+| **Bluetooth TX** | **Pin 5** | Transmisión datos |
+
+### 🛞 Motor Izquierdo (LH)
+| Función | Pin Arduino | Pin Driver | Descripción |
+|---------|-------------|------------|-------------|
+| **PWM_LH** | **Pin 9** | PWM/EN | Control velocidad |
+| **FWD_LH** | **Pin 7** | IN1 | Dirección adelante |
+| **REV_LH** | **Pin 8** | IN2 | Dirección atrás |
+| **BRAKE_LH** | **Pin 12** | BRAKE | Freno motor |
+
+### 🛞 Motor Derecho (RH)
+| Función | Pin Arduino | Pin Driver | Descripción |
+|---------|-------------|------------|-------------|
+| **PWM_RH** | **Pin 6** | PWM/EN | Control velocidad |
+| **FWD_RH** | **Pin 10** | IN1 | Dirección adelante |
+| **REV_RH** | **Pin 11** | IN2 | Dirección atrás |
+| **BRAKE_RH** | **Pin 13** | BRAKE | Freno motor |
+
+### 🎯 Hall Sensors (Encoders)
+| Sensor | Pin Arduino | Interrupción | Descripción |
+|--------|-------------|--------------|-------------|
+| **Hall LH** | **Pin 2** | INT0 | Encoder motor izquierdo |
+| **Hall RH** | **Pin 3** | INT1 | Encoder motor derecho |
+
+### ⚡ Alimentación
+| Componente | Conexión | Descripción |
+|------------|----------|-------------|
+| **Drivers VCC** | **5V** | Lógica drivers |
+| **Drivers GND** | **GND** | Tierra común |
+| **Motores** | **Fuente Externa** | 12V/24V motores |
 
 ## 📱 Controles
 

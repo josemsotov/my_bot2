@@ -15,7 +15,7 @@ class MotorControlGUI:
     def __init__(self, root):
         self.root = root
         self.root.title("Control de Robot Diferencial - Bluetooth")
-        self.root.geometry("1800x1300")  # Ventana más grande para gráficos de 50%+ de pantalla
+        self.root.geometry("1400x1000")  # Tamaño más conservador
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
 
         # --- Variables de Estado ---
@@ -28,6 +28,17 @@ class MotorControlGUI:
         # --- Variable para controlar PWM de avance ---
         self.forward_pwm = 0  # PWM inicial SEGURO - empieza en 0
 
+        # --- Buffer de comandos para ejecución secuencial ---
+        self.command_buffer = deque()
+        self.is_executing_buffer = False
+        self.buffer_timer = None
+        
+        # --- Estado del robot diferencial ---
+        self.current_pwm_lh = 0
+        self.current_pwm_rh = 0
+        self.is_turning = False
+        self.turn_direction = None
+
         # --- Datos para gráficos de telemetría ---
         self.max_data_points = 100  # Número máximo de puntos en el gráfico
         self.time_data = deque(maxlen=self.max_data_points)
@@ -35,6 +46,15 @@ class MotorControlGUI:
         self.pwm_rh_data = deque(maxlen=self.max_data_points)
         self.speed_lh_data = deque(maxlen=self.max_data_points)
         self.speed_rh_data = deque(maxlen=self.max_data_points)
+        
+        # --- Nuevos datos de Hall Sensors ---
+        self.rpm_lh_data = deque(maxlen=self.max_data_points)
+        self.rpm_rh_data = deque(maxlen=self.max_data_points)
+        self.kmh_lh_data = deque(maxlen=self.max_data_points)
+        self.kmh_rh_data = deque(maxlen=self.max_data_points)
+        self.pulses_lh_data = deque(maxlen=self.max_data_points)
+        self.pulses_rh_data = deque(maxlen=self.max_data_points)
+        
         self.start_time = time.time()
 
         # --- Variables para control por teclado ---
@@ -54,6 +74,7 @@ class MotorControlGUI:
         # --- Variables de Telemetría y Estado ---
         self.telemetry_vars = {
             'rpm_lh': tk.StringVar(value="N/A"), 'rpm_rh': tk.StringVar(value="N/A"),
+            'kmh_lh': tk.StringVar(value="N/A"), 'kmh_rh': tk.StringVar(value="N/A"),
             'pulses_lh': tk.StringVar(value="N/A"), 'pulses_rh': tk.StringVar(value="N/A"),
             'speed_lh': tk.StringVar(value="N/A"), 'speed_rh': tk.StringVar(value="N/A")
         }
@@ -195,9 +216,12 @@ class MotorControlGUI:
         ttk.Label(frame, text="Motor Izquierdo (LH)", style="Header.TLabel").grid(row=0, column=0, columnspan=2, pady=(0,5))
         ttk.Label(frame, text="Motor Derecho (RH)", style="Header.TLabel").grid(row=0, column=2, columnspan=2, pady=(0,5))
         
-        labels = ["PWM Actual:", "Pulsos:", "Velocidad (m/s):"]
-        vars_lh = [self.pin_states['pwm_lh'], self.telemetry_vars['pulses_lh'], self.telemetry_vars['speed_lh']]
-        vars_rh = [self.pin_states['pwm_rh'], self.telemetry_vars['pulses_rh'], self.telemetry_vars['speed_rh']]
+        # Etiquetas actualizadas con nuevos datos de Hall Sensors
+        labels = ["PWM Actual:", "RPM:", "Velocidad (km/h):", "Pulsos Totales:", "Velocidad (m/s):"]
+        vars_lh = [self.pin_states['pwm_lh'], self.telemetry_vars['rpm_lh'], self.telemetry_vars['kmh_lh'], 
+                   self.telemetry_vars['pulses_lh'], self.telemetry_vars['speed_lh']]
+        vars_rh = [self.pin_states['pwm_rh'], self.telemetry_vars['rpm_rh'], self.telemetry_vars['kmh_rh'],
+                   self.telemetry_vars['pulses_rh'], self.telemetry_vars['speed_rh']]
         
         for i, label in enumerate(labels):
             ttk.Label(frame, text=label).grid(row=i+1, column=0, sticky="w", padx=5, pady=2)
@@ -206,10 +230,10 @@ class MotorControlGUI:
             ttk.Label(frame, textvariable=vars_rh[i]).grid(row=i+1, column=3, sticky="e", padx=5, pady=2)
         
         # Separador
-        ttk.Separator(frame, orient='horizontal').grid(row=4, column=0, columnspan=4, sticky="ew", pady=10)
+        ttk.Separator(frame, orient='horizontal').grid(row=len(labels)+1, column=0, columnspan=4, sticky="ew", pady=10)
         
         # Sección de estados de pines integrada
-        ttk.Label(frame, text="Estado Lógico de Pines (Comandos)", style="Header.TLabel").grid(row=5, column=0, columnspan=4, pady=(5,5))
+        ttk.Label(frame, text="Estado Lógico de Pines (Comandos)", style="Header.TLabel").grid(row=len(labels)+2, column=0, columnspan=4, pady=(5,5))
         
         headers = ["Pin", "Motor LH", "Motor RH"]
         for i, header in enumerate(headers):
@@ -267,55 +291,62 @@ class MotorControlGUI:
         frame = ttk.LabelFrame(parent, text="Gráficos de Telemetría en Tiempo Real", padding="10")
         frame.pack(fill="both", expand=True, pady=(10, 0))
         
-        # Configurar matplotlib para usar un estilo limpio
-        plt.style.use('default')
-        
-        # Crear figura con subplots - DEBE ocupar mínimo 50% de pantalla
-        self.fig, (self.ax1, self.ax2) = plt.subplots(2, 1, figsize=(22, 20))
-        self.fig.suptitle('Telemetría del Robot en Tiempo Real', fontsize=16, fontweight='bold')
-        
-        # Configurar primer subplot - PWM
-        self.ax1.set_title('PWM de Motores', fontweight='bold', fontsize=14)
-        self.ax1.set_ylabel('PWM (0-255)', fontsize=12)
-        self.ax1.grid(True, alpha=0.3)
-        self.ax1.set_ylim(0, 255)
-        
-        # Configurar segundo subplot - Velocidad
-        self.ax2.set_title('Velocidad de Motores', fontweight='bold', fontsize=14)
-        self.ax2.set_ylabel('Velocidad (m/s)', fontsize=12)
-        self.ax2.set_xlabel('Tiempo (s)', fontsize=12)
-        self.ax2.grid(True, alpha=0.3)
-        self.ax2.set_ylim(0, 5.0)  # Ajustar según velocidad máxima esperada
-        
-        # Inicializar líneas de los gráficos - Líneas bien proporcionadas
-        self.line_pwm_lh, = self.ax1.plot([], [], 'b-', linewidth=3, label='Motor LH')
-        self.line_pwm_rh, = self.ax1.plot([], [], 'r-', linewidth=3, label='Motor RH')
-        self.line_speed_lh, = self.ax2.plot([], [], 'b-', linewidth=3, label='Motor LH')
-        self.line_speed_rh, = self.ax2.plot([], [], 'r-', linewidth=3, label='Motor RH')
-        
-        # Agregar leyendas con tamaño apropiado
-        self.ax1.legend(loc='upper right', fontsize=11)
-        self.ax2.legend(loc='upper right', fontsize=11)
-        
-        # Ajustar espaciado optimizado para mitad de pantalla
-        self.fig.tight_layout(pad=2.5)
-        
-        # Integrar matplotlib con tkinter
-        self.canvas = FigureCanvasTkAgg(self.fig, frame)
-        self.canvas.draw()
-        self.canvas.get_tk_widget().pack(fill="both", expand=True)
-        
-        # Aplicar tema inicial a los gráficos
-        self.update_graph_theme()
-        
-        # Iniciar animación de gráficos - Con configuración para evitar warnings
-        self.animation = FuncAnimation(self.fig, self.update_graphs, interval=100, blit=False, cache_frame_data=False)
+        try:
+            # Configurar matplotlib para usar un backend compatible
+            import matplotlib
+            matplotlib.use('TkAgg')  # Forzar backend TkAgg
+            
+            # Configurar matplotlib para usar un estilo limpio
+            plt.style.use('default')
+            
+            # Crear figura con subplots - Tamaño balanceado para pantallas estándar
+            self.fig, (self.ax1, self.ax2) = plt.subplots(2, 1, figsize=(14, 10))
+            self.fig.suptitle('Telemetría del Robot en Tiempo Real', fontsize=14, fontweight='bold', y=0.99)
+            
+            # Configurar primer subplot - PWM con margen superior
+            self.ax1.set_title('PWM de Motores', fontweight='bold', fontsize=12, pad=15)
+            self.ax1.set_ylabel('PWM (0-255)', fontsize=11)
+            self.ax1.grid(True, alpha=0.3)
+            self.ax1.set_ylim(0, 255)
+            
+            # Configurar segundo subplot - Velocidad
+            self.ax2.set_title('Velocidad de Motores', fontweight='bold', fontsize=12, pad=15)
+            self.ax2.set_ylabel('Velocidad (m/s)', fontsize=11)
+            self.ax2.set_xlabel('Tiempo (s)', fontsize=12)
+            self.ax2.grid(True, alpha=0.3)
+            self.ax2.set_ylim(0, 5.0)  # Ajustar según velocidad máxima esperada
+            
+            # Inicializar líneas de los gráficos - Líneas bien proporcionadas
+            self.line_pwm_lh, = self.ax1.plot([], [], 'b-', linewidth=3, label='Motor LH')
+            self.line_pwm_rh, = self.ax1.plot([], [], 'r-', linewidth=3, label='Motor RH')
+            self.line_speed_lh, = self.ax2.plot([], [], 'b-', linewidth=3, label='Motor LH')
+            self.line_speed_rh, = self.ax2.plot([], [], 'r-', linewidth=3, label='Motor RH')
+            
+            # Agregar leyendas con tamaño apropiado
+            self.ax1.legend(loc='upper right', fontsize=11)
+            self.ax2.legend(loc='upper right', fontsize=11)
+            
+            # Ajustar espaciado con más margen para evitar títulos montados
+            self.fig.tight_layout(pad=3.5, rect=[0, 0, 1, 0.96])
+            
+            # Integrar matplotlib con tkinter
+            self.canvas = FigureCanvasTkAgg(self.fig, frame)
+            self.canvas.draw()
+            self.canvas.get_tk_widget().pack(fill="both", expand=True)
+            
+            # Aplicar tema inicial a los gráficos
+            self.update_graph_theme()
+            
+            # Iniciar animación de gráficos - Con configuración para evitar warnings
+            self.animation = FuncAnimation(self.fig, self.update_graphs, interval=100, blit=False, cache_frame_data=False)
+            
+        except Exception as e:
+            # Si matplotlib falla, mostrar mensaje de error
+            error_label = ttk.Label(frame, text=f"Error al crear gráficos: {str(e)}")
+            error_label.pack(pady=20)
 
     def update_graphs(self, frame_num):
         """Actualizar gráficos con nuevos datos"""
-        if not self.is_connected:
-            return
-        
         # Agregar punto de tiempo actual
         current_time = time.time() - self.start_time
         self.time_data.append(current_time)
@@ -326,6 +357,11 @@ class MotorControlGUI:
             pwm_rh = int(self.pin_states['pwm_rh'].get())
             speed_lh = float(self.telemetry_vars['speed_lh'].get()) if self.telemetry_vars['speed_lh'].get() != "N/A" else 0.0
             speed_rh = float(self.telemetry_vars['speed_rh'].get()) if self.telemetry_vars['speed_rh'].get() != "N/A" else 0.0
+            
+            # DEBUG: Ver qué valores está leyendo para gráficos
+            if pwm_lh > 0 or pwm_rh > 0:
+                print(f"[DEBUG GRÁFICOS] PWM LH: {pwm_lh}, RH: {pwm_rh}")
+                
         except ValueError:
             pwm_lh = pwm_rh = 0
             speed_lh = speed_rh = 0.0
@@ -363,8 +399,11 @@ class MotorControlGUI:
         ports = [port.device for port in serial.tools.list_ports.comports()]
         self.port_combobox['values'] = ports
         if ports:
-            # Set COM6 as default if available, since we know it works
-            if "COM6" in ports:
+            # Set COM12 as default if available, since Arduino is on COM12
+            if "COM12" in ports:
+                self.port_combobox.set("COM12")
+            # Fallback to COM6 if COM12 not available
+            elif "COM6" in ports:
                 self.port_combobox.set("COM6")
             else:
                 self.port_combobox.set(ports[0])
@@ -479,6 +518,45 @@ class MotorControlGUI:
         self.connection_status.set("Estado: Desconectado")
         self.update_ui_for_mode()
 
+    def send_to_arduino(self, command_bytes):
+        """Función wrapper para enviar comandos al Arduino y actualizar PWM"""
+        if self.serial_port and self.serial_port.is_open:
+            # Enviar comando
+            self.serial_port.write(command_bytes)
+            
+            # Decodificar comando para análisis
+            try:
+                command_str = command_bytes.decode('utf-8').strip()
+                print(f"Comando enviado: {command_str}")
+                
+                # Debugging: mostrar lo que estamos analizando
+                print(f"[DEBUG] Analizando comando: '{command_str}' | Starts with FORWARD,: {command_str.startswith('FORWARD,')}")
+                
+                # Actualizar PWM basado en el comando enviado
+                if command_str.startswith("FORWARD,"):
+                    try:
+                        pwm_value = command_str.split(',')[1]
+                        pwm_val = int(pwm_value)
+                        self.pin_states['pwm_lh'].set(str(pwm_val))
+                        self.pin_states['pwm_rh'].set(str(pwm_val))
+                        print(f"[PWM ACTUALIZADO] PWM LH={pwm_val}, RH={pwm_val}")
+                    except (IndexError, ValueError) as e:
+                        print(f"[ERROR] No se pudo extraer PWM de '{command_str}': {e}")
+                elif command_str in ["LEFT", "RIGHT", "BACKWARD"]:
+                    # Para estos comandos, usar un valor por defecto
+                    pwm_val = 150  # Valor por defecto
+                    self.pin_states['pwm_lh'].set(str(pwm_val))
+                    self.pin_states['pwm_rh'].set(str(pwm_val))
+                    print(f"[PWM ACTUALIZADO] {command_str}: PWM LH={pwm_val}, RH={pwm_val}")
+                elif command_str == "STOP":
+                    self.pin_states['pwm_lh'].set("0")
+                    self.pin_states['pwm_rh'].set("0")
+                    print(f"[PWM ACTUALIZADO] STOP: PWM LH=0, RH=0")
+                else:
+                    print(f"[DEBUG] Comando no reconocido para PWM: '{command_str}'")
+            except Exception as e:
+                print(f"Error analizando comando: {e}")
+
     def send_robot_command(self, command):
         speed = int(self.turn_speed_slider.get())
         
@@ -499,24 +577,224 @@ class MotorControlGUI:
             self.update_pin_status_table(command, speed)
             
             try:
-                if command in ["LEFT", "RIGHT", "BACKWARD"]:
-                    full_command = f"{command},{speed}\n"
+                # LÓGICA ROBOT DIFERENCIAL: Para giros, detener una rueda y mover la otra
+                if command == "LEFT":
+                    # Giro izquierda: rueda izquierda para, rueda derecha avanza
+                    self.execute_differential_turn("LEFT", speed)
+                elif command == "RIGHT":
+                    # Giro derecha: rueda derecha para, rueda izquierda avanza  
+                    self.execute_differential_turn("RIGHT", speed)
                 elif command == "FORWARD":
-                    # Enviar FORWARD con PWM específico
+                    # Avance: ambas ruedas a la misma velocidad
+                    self.current_pwm_lh = self.forward_pwm
+                    self.current_pwm_rh = self.forward_pwm
                     full_command = f"{command},{self.forward_pwm}\n"
-                else:
+                    self.send_to_arduino(full_command.encode('utf-8'))
+                    
+                    # Actualizar PWM en interfaz
+                    self.pin_states['pwm_lh'].set(str(self.forward_pwm))
+                    self.pin_states['pwm_rh'].set(str(self.forward_pwm))
+                    print(f"[ROBOT DIFERENCIAL] FORWARD: PWM LH={self.forward_pwm}, RH={self.forward_pwm}")
+                    
+                elif command == "BACKWARD":
+                    # Retroceso: ambas ruedas hacia atrás a la misma velocidad
+                    self.current_pwm_lh = speed
+                    self.current_pwm_rh = speed
+                    full_command = f"{command},{speed}\n"
+                    self.send_to_arduino(full_command.encode('utf-8'))
+                    
+                    # Actualizar PWM en interfaz
+                    self.pin_states['pwm_lh'].set(str(speed))
+                    self.pin_states['pwm_rh'].set(str(speed))
+                    print(f"[ROBOT DIFERENCIAL] BACKWARD: PWM LH={speed}, RH={speed}")
+                    
+                elif command == "STOP":
+                    # Parada completa: ambas ruedas a 0
+                    self.current_pwm_lh = 0
+                    self.current_pwm_rh = 0
                     full_command = f"{command}\n"
-                
-                self.serial_port.write(full_command.encode('utf-8'))
+                    self.send_to_arduino(full_command.encode('utf-8'))
+                    
+                    # Actualizar PWM en interfaz
+                    self.pin_states['pwm_lh'].set("0")
+                    self.pin_states['pwm_rh'].set("0")
+                    print(f"[ROBOT DIFERENCIAL] STOP: PWM LH=0, RH=0")
+                    
+                else:
+                    # Otros comandos se envían directamente
+                    full_command = f"{command}\n"
+                    self.send_to_arduino(full_command.encode('utf-8'))
+                    
             except Exception as e:
                 pass  # Connection errors handled elsewhere
+    
+    def execute_differential_turn(self, direction, speed):
+        """
+        Ejecuta un giro diferencial con secuencia segura:
+        1. Decelerar gradualmente si hay movimiento
+        2. Detener una rueda específica
+        3. Mover la otra rueda para girar
+        """
+        try:
+            if direction == "LEFT":
+                # Giro izquierda: detener rueda izquierda, mover rueda derecha
+                print(f"[ROBOT DIFERENCIAL] Iniciando giro LEFT con velocidad {speed}")
+                
+                # Primero decelerar si hay movimiento previo
+                if self.current_pwm_lh > 0 or self.current_pwm_rh > 0:
+                    self.send_to_arduino("STOP\n".encode('utf-8'))
+                    print("[ROBOT DIFERENCIAL] Decelerando antes del giro...")
+                
+                # Configurar PWM para giro izquierdo
+                self.current_pwm_lh = 0      # Rueda izquierda parada
+                self.current_pwm_rh = speed  # Rueda derecha en movimiento
+                
+                # Enviar comando al Arduino
+                full_command = f"LEFT,{speed}\n"
+                self.send_to_arduino(full_command.encode('utf-8'))
+                
+                # Actualizar PWM en interfaz
+                self.pin_states['pwm_lh'].set("0")
+                self.pin_states['pwm_rh'].set(str(speed))
+                print(f"[ROBOT DIFERENCIAL] GIRO LEFT: PWM LH=0, RH={speed}")
+                
+            elif direction == "RIGHT":
+                # Giro derecha: detener rueda derecha, mover rueda izquierda
+                print(f"[ROBOT DIFERENCIAL] Iniciando giro RIGHT con velocidad {speed}")
+                
+                # Primero decelerar si hay movimiento previo
+                if self.current_pwm_lh > 0 or self.current_pwm_rh > 0:
+                    self.send_to_arduino("STOP\n".encode('utf-8'))
+                    print("[ROBOT DIFERENCIAL] Decelerando antes del giro...")
+                
+                # Configurar PWM para giro derecho
+                self.current_pwm_lh = speed  # Rueda izquierda en movimiento
+                self.current_pwm_rh = 0      # Rueda derecha parada
+                
+                # Enviar comando al Arduino
+                full_command = f"RIGHT,{speed}\n"
+                self.send_to_arduino(full_command.encode('utf-8'))
+                
+                # Actualizar PWM en interfaz
+                self.pin_states['pwm_lh'].set(str(speed))
+                self.pin_states['pwm_rh'].set("0")
+                print(f"[ROBOT DIFERENCIAL] GIRO RIGHT: PWM LH={speed}, RH=0")
+                
+            # Marcar estado de giro
+            self.is_turning = True
+            self.turn_direction = direction
+            
+        except Exception as e:
+            print(f"[ERROR] execute_differential_turn: {e}")
+            pass
+
+    def add_command_to_buffer(self, command, speed=None, delay=500):
+        """
+        Añade un comando al buffer para ejecución secuencial.
+        delay: tiempo en ms entre comandos para permitir ejecución física
+        """
+        command_data = {
+            'command': command,
+            'speed': speed,
+            'delay': delay
+        }
+        self.command_buffer.append(command_data)
+        print(f"[BUFFER] Comando añadido: {command} (cola: {len(self.command_buffer)} comandos)")
+        
+        # Si no se está ejecutando, iniciar ejecución
+        if not self.is_executing_buffer:
+            self.execute_next_buffer_command()
+    
+    def execute_next_buffer_command(self):
+        """
+        Ejecuta el siguiente comando del buffer con delay apropiado
+        """
+        if not self.command_buffer:
+            self.is_executing_buffer = False
+            print("[BUFFER] Cola de comandos vacía - ejecución terminada")
+            return
+            
+        if self.is_executing_buffer:
+            return  # Ya se está ejecutando
+            
+        self.is_executing_buffer = True
+        command_data = self.command_buffer.popleft()
+        
+        command = command_data['command']
+        speed = command_data.get('speed')
+        delay = command_data.get('delay', 500)
+        
+        print(f"[BUFFER] Ejecutando: {command} (velocidad: {speed})")
+        
+        # Ejecutar el comando inmediatamente (sin buffer recursivo)
+        if speed is not None:
+            self.execute_direct_command(command, speed)
+        else:
+            self.execute_direct_command(command)
+        
+        # Programar el siguiente comando con delay
+        if self.command_buffer:
+            self.buffer_timer = self.root.after(delay, self.execute_next_buffer_command)
+        else:
+            self.is_executing_buffer = False
+            print("[BUFFER] Ejecución de buffer completada")
+    
+    def execute_direct_command(self, command, speed=None):
+        """
+        Ejecuta un comando directamente sin usar el buffer (para evitar recursión)
+        """
+        try:
+            if command in ["LEFT", "RIGHT"]:
+                if speed is None:
+                    speed = int(self.turn_speed_slider.get())
+                self.execute_differential_turn(command, speed)
+            elif command == "FORWARD":
+                pwm = self.forward_pwm if speed is None else speed
+                self.current_pwm_lh = pwm
+                self.current_pwm_rh = pwm
+                full_command = f"{command},{pwm}\n"
+                self.send_to_arduino(full_command.encode('utf-8'))
+                self.pin_states['pwm_lh'].set(str(pwm))
+                self.pin_states['pwm_rh'].set(str(pwm))
+                print(f"[BUFFER DIRECT] FORWARD: PWM LH={pwm}, RH={pwm}")
+            elif command == "BACKWARD":
+                if speed is None:
+                    speed = int(self.turn_speed_slider.get())
+                self.current_pwm_lh = speed
+                self.current_pwm_rh = speed
+                full_command = f"{command},{speed}\n"
+                self.send_to_arduino(full_command.encode('utf-8'))
+                self.pin_states['pwm_lh'].set(str(speed))
+                self.pin_states['pwm_rh'].set(str(speed))
+                print(f"[BUFFER DIRECT] BACKWARD: PWM LH={speed}, RH={speed}")
+            elif command == "STOP":
+                self.current_pwm_lh = 0
+                self.current_pwm_rh = 0
+                full_command = f"{command}\n"
+                self.send_to_arduino(full_command.encode('utf-8'))
+                self.pin_states['pwm_lh'].set("0")
+                self.pin_states['pwm_rh'].set("0")
+                print(f"[BUFFER DIRECT] STOP: PWM LH=0, RH=0")
+        except Exception as e:
+            print(f"[ERROR] execute_direct_command: {e}")
+    
+    def clear_command_buffer(self):
+        """
+        Limpia el buffer de comandos y detiene la ejecución
+        """
+        self.command_buffer.clear()
+        self.is_executing_buffer = False
+        if self.buffer_timer:
+            self.root.after_cancel(self.buffer_timer)
+            self.buffer_timer = None
+        print("[BUFFER] Buffer limpiado y ejecución detenida")
 
     def send_inversion_command(self, motor):
         state = 1 if (self.invert_dir_lh.get() if motor == 'L' else self.invert_dir_rh.get()) else 0
         if self.operation_mode.get() == "Online" and self.is_connected:
             try:
                 command = f"INVERT,{motor},{state}\n"
-                self.serial_port.write(command.encode('utf-8'))
+                self.send_to_arduino(command.encode('utf-8'))
             except Exception as e:
                 pass  # Connection errors handled elsewhere
 
@@ -526,6 +804,61 @@ class MotorControlGUI:
                 if self.serial_port and self.serial_port.in_waiting:
                     line = self.serial_port.readline().decode('utf-8', errors='ignore').strip()
                     
+                    # Mostrar datos recibidos importantes (excepto HEARTBEAT)
+                    if line:
+                        
+                        # Mostrar datos recibidos importantes (excepto HEARTBEAT)
+                        if line != "HEARTBEAT":
+                            print(f"Datos recibidos: {line}")
+                            
+                            # PROCESAMIENTO PWM de confirmaciones Arduino
+                            if "RECIBIDO:FORWARD," in line:
+                                try:
+                                    # Extraer PWM: "RECIBIDO:FORWARD,60" -> "60"
+                                    pwm_str = line.split("RECIBIDO:FORWARD,")[1]
+                                    pwm_val = int(pwm_str.strip())
+                                    self.pin_states['pwm_lh'].set(str(pwm_val))
+                                    self.pin_states['pwm_rh'].set(str(pwm_val))
+                                    print(f"[PWM CONFIRMADO] FORWARD: LH={pwm_val}, RH={pwm_val}")
+                                except (IndexError, ValueError):
+                                    pass  # Ignorar errores de parsing
+                            elif "RECIBIDO:LEFT," in line:
+                                try:
+                                    # Extraer velocidad: "RECIBIDO:LEFT,100" -> "100"
+                                    speed_str = line.split("RECIBIDO:LEFT,")[1]
+                                    speed_val = int(speed_str.strip())
+                                    # Robot diferencial: LEFT = rueda izquierda para, derecha en movimiento
+                                    self.pin_states['pwm_lh'].set("0")
+                                    self.pin_states['pwm_rh'].set(str(speed_val))
+                                    print(f"[PWM CONFIRMADO] LEFT: LH=0, RH={speed_val}")
+                                except (IndexError, ValueError):
+                                    pass
+                            elif "RECIBIDO:RIGHT," in line:
+                                try:
+                                    # Extraer velocidad: "RECIBIDO:RIGHT,100" -> "100"
+                                    speed_str = line.split("RECIBIDO:RIGHT,")[1]
+                                    speed_val = int(speed_str.strip())
+                                    # Robot diferencial: RIGHT = rueda derecha para, izquierda en movimiento
+                                    self.pin_states['pwm_lh'].set(str(speed_val))
+                                    self.pin_states['pwm_rh'].set("0")
+                                    print(f"[PWM CONFIRMADO] RIGHT: LH={speed_val}, RH=0")
+                                except (IndexError, ValueError):
+                                    pass
+                            elif "RECIBIDO:BACKWARD," in line:
+                                try:
+                                    # Extraer velocidad: "RECIBIDO:BACKWARD,100" -> "100"
+                                    speed_str = line.split("RECIBIDO:BACKWARD,")[1]
+                                    speed_val = int(speed_str.strip())
+                                    self.pin_states['pwm_lh'].set(str(speed_val))
+                                    self.pin_states['pwm_rh'].set(str(speed_val))
+                                    print(f"[PWM CONFIRMADO] BACKWARD: LH={speed_val}, RH={speed_val}")
+                                except (IndexError, ValueError):
+                                    pass
+                            elif "RECIBIDO:STOP" in line:
+                                self.pin_states['pwm_lh'].set("0")
+                                self.pin_states['pwm_rh'].set("0")
+                                print(f"[PWM CONFIRMADO] STOP: LH=0, RH=0")
+                    
                     # Procesar datos de telemetría
                     if line.startswith("DATA,") or (',' in line and len(line.split(',')) >= 4):
                         # Remover prefijo "DATA," si existe
@@ -533,7 +866,48 @@ class MotorControlGUI:
                             line = line[5:]  # Remover "DATA,"
                         
                         parts = line.split(',')
-                        if len(parts) >= 4:
+                        if len(parts) >= 8:  # Nuevo formato extendido
+                            try:
+                                pwm_lh, pwm_rh, rpm_lh, rpm_rh, kmh_lh, kmh_rh, pulses_lh, pulses_rh = parts[:8]
+                                # Validar que son números
+                                pwm_lh_val = int(pwm_lh)
+                                pwm_rh_val = int(pwm_rh)
+                                rpm_lh_val = float(rpm_lh)
+                                rpm_rh_val = float(rpm_rh)
+                                kmh_lh_val = float(kmh_lh)
+                                kmh_rh_val = float(kmh_rh)
+                                pulses_lh_val = int(pulses_lh)
+                                pulses_rh_val = int(pulses_rh)
+                                
+                                # Actualizar datos para gráficos
+                                with self.data_lock:
+                                    self.pwm_lh_data.append(pwm_lh_val)
+                                    self.pwm_rh_data.append(pwm_rh_val)
+                                    self.rpm_lh_data.append(rpm_lh_val)
+                                    self.rpm_rh_data.append(rpm_rh_val)
+                                    self.kmh_lh_data.append(kmh_lh_val)
+                                    self.kmh_rh_data.append(kmh_rh_val)
+                                    self.pulses_lh_data.append(pulses_lh_val)
+                                    self.pulses_rh_data.append(pulses_rh_val)
+                                    self.time_data.append(time.time())
+                                    
+                                    # Mantener solo los últimos 100 puntos
+                                    max_points = 100
+                                    for data_list in [self.pwm_lh_data, self.pwm_rh_data, self.rpm_lh_data, 
+                                                    self.rpm_rh_data, self.kmh_lh_data, self.kmh_rh_data,
+                                                    self.pulses_lh_data, self.pulses_rh_data, self.time_data]:
+                                        if len(data_list) > max_points:
+                                            data_list[:] = data_list[-max_points:]
+                                
+                                # Actualizar labels en tiempo real
+                                self.root.after(0, self.update_telemetry_labels, 
+                                               pwm_lh_val, pwm_rh_val, rpm_lh_val, rpm_rh_val, 
+                                               kmh_lh_val, kmh_rh_val, pulses_lh_val, pulses_rh_val)
+                                               
+                            except ValueError as e:
+                                print(f"Error parsing extended telemetry: {e}")
+                                
+                        elif len(parts) >= 4:  # Formato legacy (compatibilidad)
                             try:
                                 pwm_lh, pwm_rh, pulses_lh, pulses_rh = parts[:4]
                                 # Validar que son números
@@ -550,6 +924,9 @@ class MotorControlGUI:
                                 # Actualizar estados de pines para tabla (esto es lo que se muestra en PWM Actual)
                                 self.pin_states['pwm_lh'].set(pwm_lh)
                                 self.pin_states['pwm_rh'].set(pwm_rh)
+                                
+                                # DEBUG: Verificar actualización
+                                print(f"[DEBUG] PWM LH: {pwm_lh}, RH: {pwm_rh}")
                                 
                                 # Calcular velocidad estimada (consistente)
                                 circumference_m = (self.wheel_diameter_cm / 100.0) * math.pi
@@ -833,13 +1210,27 @@ class MotorControlGUI:
         self.schedule_key_repeat(command)
 
     def handle_turn_key(self, direction):
-        """Manejar teclas de giro"""
+        """Manejar teclas de giro con lógica diferencial"""
         speed = int(self.turn_speed_slider.get())
-        self.send_robot_command(f"{direction},{speed}")
+        
+        # Para robot diferencial, necesitamos enviar solo el comando de dirección
+        # El sistema diferencial manejará la velocidad internamente
+        print(f"[TECLADO] Procesando giro {direction} con velocidad {speed}")
+        
+        # Usar buffer para cambios de dirección seguros
+        if self.is_turning and self.turn_direction != direction:
+            # Si ya está girando en otra dirección, primero parar
+            print(f"[TECLADO] Cambiando dirección: {self.turn_direction} -> {direction}")
+            self.add_command_to_buffer("STOP", delay=200)
+            self.add_command_to_buffer(direction, speed=speed, delay=300)
+        else:
+            # Envío directo si no hay conflicto
+            self.send_robot_command(direction)
+        
         self.current_direction = direction
         
-        # Configurar repetición automática
-        self.schedule_key_repeat(f"{direction},{speed}")
+        # Configurar repetición automática con el comando correcto
+        self.schedule_key_repeat(direction)
 
     def schedule_key_repeat(self, command):
         """Programar repetición automática de comando"""
@@ -875,13 +1266,13 @@ class MotorControlGUI:
                 self.send_robot_command(f"BACKWARD,{reverse_speed}")
                 self.forward_pwm = reverse_speed
                 self.schedule_key_repeat("BACKWARD")
-        elif command.startswith("LEFT") or command.startswith("RIGHT"):
-            direction = command.split(',')[0]
-            if ('left' in self.keys_pressed or 'a' in self.keys_pressed) and direction == "LEFT":
-                self.send_robot_command(command)
+        elif command == "LEFT":
+            if ('left' in self.keys_pressed or 'a' in self.keys_pressed):
+                self.send_robot_command("LEFT")
                 self.schedule_key_repeat(command)
-            elif ('right' in self.keys_pressed or 'd' in self.keys_pressed) and direction == "RIGHT":
-                self.send_robot_command(command)
+        elif command == "RIGHT":
+            if ('right' in self.keys_pressed or 'd' in self.keys_pressed):
+                self.send_robot_command("RIGHT")
                 self.schedule_key_repeat(command)
 
     def stop_keyboard_movement(self):
@@ -910,6 +1301,37 @@ class MotorControlGUI:
             status_text += f" | Teclas: {pressed_keys}"
             
         self.keyboard_status_label.config(text=status_text)
+
+    def update_telemetry_labels(self, pwm_lh, pwm_rh, rpm_lh, rpm_rh, kmh_lh, kmh_rh, pulses_lh, pulses_rh):
+        """Actualizar labels de telemetría con datos extendidos"""
+        try:
+            # Actualizar PWM (valores existentes)
+            if hasattr(self, 'pin_states'):
+                self.pin_states['pwm_lh'].set(str(pwm_lh))
+                self.pin_states['pwm_rh'].set(str(pwm_rh))
+            
+            # Actualizar telemetría extendida si existe
+            if hasattr(self, 'telemetry_vars'):
+                # Actualizar RPM
+                if 'rpm_lh' in self.telemetry_vars:
+                    self.telemetry_vars['rpm_lh'].set(f"{rpm_lh:.1f}")
+                if 'rpm_rh' in self.telemetry_vars:
+                    self.telemetry_vars['rpm_rh'].set(f"{rpm_rh:.1f}")
+                
+                # Actualizar km/h
+                if 'kmh_lh' in self.telemetry_vars:
+                    self.telemetry_vars['kmh_lh'].set(f"{kmh_lh:.2f}")
+                if 'kmh_rh' in self.telemetry_vars:
+                    self.telemetry_vars['kmh_rh'].set(f"{kmh_rh:.2f}")
+                
+                # Actualizar pulsos
+                if 'pulses_lh' in self.telemetry_vars:
+                    self.telemetry_vars['pulses_lh'].set(str(pulses_lh))
+                if 'pulses_rh' in self.telemetry_vars:
+                    self.telemetry_vars['pulses_rh'].set(str(pulses_rh))
+                    
+        except Exception as e:
+            print(f"Error updating telemetry labels: {e}")
 
     def on_closing(self):
         # Cancelar timer de teclado si está activo
