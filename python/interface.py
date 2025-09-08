@@ -72,6 +72,11 @@ class MotorControlGUI:
         # --- Variables para control por teclado ---
         self.keyboard_control_enabled = tk.BooleanVar(value=True)
         self.keys_pressed = set()  # Conjunto de teclas actualmente presionadas
+        
+        # Limpiar cualquier estado previo problemático
+        self.is_executing_buffer = False
+        if hasattr(self, 'command_buffer'):
+            self.command_buffer.clear()
         self.keyboard_speed = 100  # Velocidad base para control por teclado
         self.is_moving = False  # Flag para evitar comandos duplicados
         
@@ -94,6 +99,9 @@ class MotorControlGUI:
             'target_rh': tk.StringVar(value="N/A"), 'feedback_lh': tk.StringVar(value="N/A"),
             'feedback_rh': tk.StringVar(value="N/A"), 'error_lh': tk.StringVar(value="N/A"),
             'error_rh': tk.StringVar(value="N/A"),
+            # Variables de estado de pines STOP y BRAKE
+            'stop_lh': tk.StringVar(value="🔴 LOW"), 'stop_rh': tk.StringVar(value="🔴 LOW"),
+            'brake_lh': tk.StringVar(value="🟢 LOW"), 'brake_rh': tk.StringVar(value="🟢 LOW"),
             # Variable de Seguridad
             'safety_stop': tk.StringVar(value="No")
         }
@@ -133,6 +141,9 @@ class MotorControlGUI:
         self.update_ui_for_mode()
         self.refresh_ports()
         
+        # Ejecutar diagnóstico USB automáticamente al iniciar
+        self.diagnose_usb_connection()
+        
         # --- Configurar control por teclado ---
         self.setup_keyboard_control()
 
@@ -161,9 +172,17 @@ class MotorControlGUI:
         
         self.force_connect_button = ttk.Button(frame, text="Conectar Directo", command=self.force_connection)
         self.force_connect_button.grid(row=2, column=3, sticky="ew", pady=(2, 0))
+        
+        # Botón de test COM6
+        self.test_com6_button = ttk.Button(frame, text="Test COM6", command=self.test_com6_connection)
+        self.test_com6_button.grid(row=3, column=2, sticky="ew", pady=(2, 0))
+        
+        # Botón de diagnóstico USB
+        self.diagnose_button = ttk.Button(frame, text="🔍 Diagnóstico USB", command=self.diagnose_usb_connection)
+        self.diagnose_button.grid(row=3, column=3, sticky="ew", pady=(2, 0))
 
         self.connection_status = tk.StringVar(value="Estado: Desconectado")
-        ttk.Label(frame, textvariable=self.connection_status, anchor="center").grid(row=3, column=0, columnspan=4, sticky="ew", pady=(5,0))
+        ttk.Label(frame, textvariable=self.connection_status, anchor="center").grid(row=4, column=0, columnspan=4, sticky="ew", pady=(5,0))
 
     def create_mode_widgets(self, parent):
         frame = ttk.LabelFrame(parent, text="Modo", padding="10")
@@ -295,28 +314,45 @@ class MotorControlGUI:
         # Separador
         ttk.Separator(frame, orient='horizontal').grid(row=len(labels)+1, column=0, columnspan=4, sticky="ew", pady=10)
         
+        # **NUEVA SECCIÓN: Estado Real de Pines STOP/BRAKE desde Telemetría**
+        ttk.Label(frame, text="Estado Real Pines STOP/BRAKE (Telemetría)", style="Header.TLabel").grid(row=len(labels)+2, column=0, columnspan=4, pady=(5,5))
+        
+        # Etiquetas para STOP y BRAKE desde telemetría real
+        stop_brake_labels = ["Pin STOP:", "Pin BRAKE:"]
+        stop_brake_vars_lh = [self.telemetry_vars['stop_lh'], self.telemetry_vars['brake_lh']]
+        stop_brake_vars_rh = [self.telemetry_vars['stop_rh'], self.telemetry_vars['brake_rh']]
+        
+        for i, label in enumerate(stop_brake_labels):
+            ttk.Label(frame, text=label).grid(row=len(labels)+3+i, column=0, sticky="w", padx=5, pady=2)
+            ttk.Label(frame, textvariable=stop_brake_vars_lh[i]).grid(row=len(labels)+3+i, column=1, sticky="e", padx=5, pady=2)
+            ttk.Label(frame, text=label).grid(row=len(labels)+3+i, column=2, sticky="w", padx=20, pady=2)
+            ttk.Label(frame, textvariable=stop_brake_vars_rh[i]).grid(row=len(labels)+3+i, column=3, sticky="e", padx=5, pady=2)
+        
+        # Separador
+        ttk.Separator(frame, orient='horizontal').grid(row=len(labels)+5, column=0, columnspan=4, sticky="ew", pady=10)
+        
         # Sección de estados de pines integrada
-        ttk.Label(frame, text="Estado Lógico de Pines (Comandos)", style="Header.TLabel").grid(row=len(labels)+2, column=0, columnspan=4, pady=(5,5))
+        ttk.Label(frame, text="Estado Lógico de Pines (Comandos)", style="Header.TLabel").grid(row=len(labels)+6, column=0, columnspan=4, pady=(5,5))
         
         headers = ["Pin", "Motor LH", "Motor RH"]
         for i, header in enumerate(headers):
-            ttk.Label(frame, text=header, font=font.Font(weight="bold")).grid(row=6, column=i, padx=5, pady=2)
+            ttk.Label(frame, text=header, font=font.Font(weight="bold")).grid(row=len(labels)+7, column=i, padx=5, pady=2)
         
         pins = ["PWM", "DIR", "STOP", "BRAKE"]
         for i, pin in enumerate(pins):
-            ttk.Label(frame, text=pin).grid(row=i+7, column=0, padx=5, pady=2, sticky="w")
+            ttk.Label(frame, text=pin).grid(row=len(labels)+8+i, column=0, padx=5, pady=2, sticky="w")
         
         for i, pin in enumerate(['pwm_lh', 'dir_lh', 'stop_lh', 'brake_lh']):
-            ttk.Label(frame, textvariable=self.pin_states[pin]).grid(row=i+7, column=1, padx=5, pady=2)
+            ttk.Label(frame, textvariable=self.pin_states[pin]).grid(row=len(labels)+8+i, column=1, padx=5, pady=2)
         
         for i, pin in enumerate(['pwm_rh', 'dir_rh', 'stop_rh', 'brake_rh']):
-            ttk.Label(frame, textvariable=self.pin_states[pin]).grid(row=i+7, column=2, padx=5, pady=2)
+            ttk.Label(frame, textvariable=self.pin_states[pin]).grid(row=len(labels)+8+i, column=2, padx=5, pady=2)
             
         # Separador para sección PID
-        ttk.Separator(frame, orient='horizontal').grid(row=11, column=0, columnspan=4, sticky="ew", pady=10)
+        ttk.Separator(frame, orient='horizontal').grid(row=len(labels)+12, column=0, columnspan=4, sticky="ew", pady=10)
         
         # Sección de información PID
-        ttk.Label(frame, text="Información Control PID", style="Header.TLabel").grid(row=12, column=0, columnspan=4, pady=(5,5))
+        ttk.Label(frame, text="Información Control PID", style="Header.TLabel").grid(row=len(labels)+13, column=0, columnspan=4, pady=(5,5))
         
         pid_labels = ["PID Activo:", "Target:", "Feedback:", "Error:"]
         pid_vars_lh = [self.telemetry_vars['pid_enabled'], self.telemetry_vars['target_lh'], 
@@ -325,13 +361,13 @@ class MotorControlGUI:
                        self.telemetry_vars['feedback_rh'], self.telemetry_vars['error_rh']]
         
         for i, label in enumerate(pid_labels):
-            ttk.Label(frame, text=label).grid(row=i+13, column=0, sticky="w", padx=5, pady=2)
+            ttk.Label(frame, text=label).grid(row=len(labels)+14+i, column=0, sticky="w", padx=5, pady=2)
             if i == 0:  # PID Activo se muestra solo una vez
-                ttk.Label(frame, textvariable=pid_vars_lh[i]).grid(row=i+13, column=1, columnspan=3, sticky="w", padx=5, pady=2)
+                ttk.Label(frame, textvariable=pid_vars_lh[i]).grid(row=len(labels)+14+i, column=1, columnspan=3, sticky="w", padx=5, pady=2)
             else:
-                ttk.Label(frame, textvariable=pid_vars_lh[i]).grid(row=i+13, column=1, sticky="e", padx=5, pady=2)
-                ttk.Label(frame, text=label).grid(row=i+13, column=2, sticky="w", padx=20, pady=2)
-                ttk.Label(frame, textvariable=pid_vars_rh[i]).grid(row=i+13, column=3, sticky="e", padx=5, pady=2)
+                ttk.Label(frame, textvariable=pid_vars_lh[i]).grid(row=len(labels)+14+i, column=1, sticky="e", padx=5, pady=2)
+                ttk.Label(frame, text=label).grid(row=len(labels)+14+i, column=2, sticky="w", padx=20, pady=2)
+                ttk.Label(frame, textvariable=pid_vars_rh[i]).grid(row=len(labels)+14+i, column=3, sticky="e", padx=5, pady=2)
 
     def update_pin_status_table(self, command, speed=0):
         # NO resetear PWM actual ya que viene desde la telemetría real del Arduino
@@ -421,8 +457,8 @@ class MotorControlGUI:
             # Aplicar tema inicial a los gráficos
             self.update_graph_theme()
             
-            # Iniciar animación de gráficos - Con configuración para evitar warnings
-            self.animation = FuncAnimation(self.fig, self.update_graphs, interval=100, blit=False, cache_frame_data=False)
+            # Iniciar animación de gráficos - Intervalo optimizado para mejor rendimiento
+            self.animation = FuncAnimation(self.fig, self.update_graphs, interval=250, blit=False, cache_frame_data=False)
             
         except Exception as e:
             # Si matplotlib falla, mostrar mensaje de error
@@ -442,9 +478,7 @@ class MotorControlGUI:
             speed_lh = float(self.telemetry_vars['speed_lh'].get()) if self.telemetry_vars['speed_lh'].get() != "N/A" else 0.0
             speed_rh = float(self.telemetry_vars['speed_rh'].get()) if self.telemetry_vars['speed_rh'].get() != "N/A" else 0.0
             
-            # DEBUG: Ver qué valores está leyendo para gráficos
-            if pwm_lh > 0 or pwm_rh > 0:
-                print(f"[DEBUG GRÁFICOS] PWM LH: {pwm_lh}, RH: {pwm_rh}")
+            # Valores obtenidos correctamente
                 
         except ValueError:
             pwm_lh = pwm_rh = 0
@@ -479,18 +513,121 @@ class MotorControlGUI:
                 max_speed = max(self.speed_lh_data + self.speed_rh_data) * 1.1
                 self.ax2.set_ylim(0, max(5.0, max_speed))
 
+    def cleanup_initial_state(self):
+        """Limpiar cualquier estado problemático al iniciar la interfaz"""
+        try:
+            # Limpiar teclas presionadas
+            self.keys_pressed.clear()
+            
+            # Parar ejecución de buffer
+            self.is_executing_buffer = False
+            
+            # Limpiar buffer de comandos
+            if hasattr(self, 'command_buffer'):
+                self.command_buffer.clear()
+            
+            # Cancelar timers activos
+            if hasattr(self, 'keyboard_repeat_timer') and self.keyboard_repeat_timer:
+                try:
+                    self.root.after_cancel(self.keyboard_repeat_timer)
+                    self.keyboard_repeat_timer = None
+                except:
+                    pass
+                    
+            if hasattr(self, 'buffer_timer') and self.buffer_timer:
+                try:
+                    self.root.after_cancel(self.buffer_timer)
+                    self.buffer_timer = None
+                except:
+                    pass
+                    
+        except Exception as e:
+            print(f"Error en cleanup_initial_state: {e}")
+
     def refresh_ports(self):
-        ports = [port.device for port in serial.tools.list_ports.comports()]
+        ports_info = serial.tools.list_ports.comports()
+        ports = [port.device for port in ports_info]
         self.port_combobox['values'] = ports
-        if ports:
-            # Set COM6 as default if available, since Arduino is on COM6
+        
+        # Mostrar información detallada de puertos disponibles
+        print("=== PUERTOS COM DISPONIBLES ===")
+        if not ports:
+            print("❌ No se encontraron puertos COM")
+            print("VERIFICAR:")
+            print("- Conexión USB del Arduino")
+            print("- Driver del Arduino instalado")
+            print("- Cable USB funcionando")
+            self.connection_status.set("Estado: ❌ No hay puertos COM - Verificar USB Arduino")
+        else:
+            print(f"✅ {len(ports)} puerto(s) encontrado(s):")
+            for port_info in ports_info:
+                print(f"  📍 {port_info.device} - {port_info.description}")
+                if any(keyword in port_info.description.lower() for keyword in ['arduino', 'ch340', 'cp210', 'ftdi']):
+                    print(f"      🎯 ARDUINO DETECTADO")
+            
+            # Selección automática de puerto
             if "COM6" in ports:
                 self.port_combobox.set("COM6")
-            # Fallback to COM12 if COM6 not available
+                print(f"🔌 COM6 seleccionado automáticamente")
             elif "COM12" in ports:
                 self.port_combobox.set("COM12")
+                print(f"🔌 COM12 seleccionado automáticamente")
+            elif "COM3" in ports:
+                self.port_combobox.set("COM3")
+                print(f"🔌 COM3 seleccionado automáticamente")
+            elif "COM4" in ports:
+                self.port_combobox.set("COM4")
+                print(f"🔌 COM4 seleccionado automáticamente")
             else:
                 self.port_combobox.set(ports[0])
+                print(f"🔌 {ports[0]} seleccionado automáticamente")
+            
+            self.connection_status.set(f"Estado: ✅ {len(ports)} puerto(s) disponible(s)")
+        print("================================")
+
+    def diagnose_usb_connection(self):
+        """Función para diagnosticar problemas de conexión USB del Arduino"""
+        print("\n🔍 === DIAGNÓSTICO USB ARDUINO ===")
+        
+        ports_info = serial.tools.list_ports.comports()
+        
+        if not ports_info:
+            print("❌ PROBLEMA: No se detectan puertos COM")
+            print("📋 SOLUCIONES:")
+            print("   1. Verificar que el Arduino esté conectado por USB")
+            print("   2. Probar con otro cable USB")
+            print("   3. Conectar Arduino a otro puerto USB")
+            print("   4. Verificar que el Arduino tenga alimentación (LED ON)")
+            self.connection_status.set("Estado: ❌ No hay puertos USB - Verificar conexión física")
+            return False
+        
+        # Buscar específicamente Arduino
+        arduino_found = False
+        available_ports = []
+        
+        for port in ports_info:
+            available_ports.append(port.device)
+            print(f"📍 {port.device}: {port.description}")
+            
+            # Identificar posibles Arduinos
+            arduino_keywords = ['arduino', 'ch340', 'cp210', 'ftdi', 'serial', 'usb']
+            if any(keyword in port.description.lower() for keyword in arduino_keywords):
+                print(f"   🎯 POSIBLE ARDUINO: {port.hwid}")
+                arduino_found = True
+        
+        if not arduino_found:
+            print("⚠️  No se detectó Arduino específicamente")
+            print("📋 POSIBLES CAUSAS:")
+            print("   1. Driver del Arduino no instalado")
+            print("   2. Arduino no reconocido por Windows")
+            print("   3. Problema con el bootloader del Arduino")
+            self.connection_status.set("Estado: ⚠️ Puertos encontrados pero sin Arduino reconocido")
+        else:
+            print("✅ Arduino detectado correctamente")
+            self.connection_status.set(f"Estado: ✅ Arduino encontrado en {len(available_ports)} puerto(s)")
+        
+        print("================================\n")
+        return arduino_found
 
     def toggle_connection(self):
         if self.is_connected:
@@ -507,7 +644,7 @@ class MotorControlGUI:
             self.connection_status.set(f"Estado: Conectando a {port} @ {baud_rate}...")
             self.root.update_idletasks()
 
-            self.serial_port = serial.Serial(port, int(baud_rate), timeout=3)
+            self.serial_port = serial.Serial(port, int(baud_rate), timeout=10)
             
             # Test connection with multiple PING attempts
             self.serial_port.flushInput()
@@ -553,10 +690,95 @@ class MotorControlGUI:
             error_msg = str(e)
             if "Access is denied" in error_msg:
                 error_msg = f"Acceso denegado a {port}. ¿Otro programa lo usa?"
+            elif "semaphore timeout" in error_msg.lower():
+                error_msg = f"⚠️ Timeout en {port}. Puerto ocupado o Arduino desconectado. Intente otro puerto."
+            elif "cannot find" in error_msg.lower() or "could not open port" in error_msg.lower():
+                error_msg = f"❌ Puerto {port} no encontrado. Verifique conexión USB del Arduino."
+            else:
+                error_msg = f"Error de conexión en {port}: {error_msg}"
             
             self.connection_status.set(f"Estado: {error_msg}")
             if self.serial_port and self.serial_port.is_open:
                 self.serial_port.close()
+
+    def test_com6_connection(self):
+        """Test específico para COM6 con diagnóstico detallado"""
+        port = "COM6"
+        baud_rate = "9600"
+        
+        self.connection_status.set(f"Estado: Probando {port}...")
+        self.root.update_idletasks()
+        
+        try:
+            # Test 1: Verificar si el puerto existe
+            available_ports = [port.device for port in serial.tools.list_ports.comports()]
+            if port not in available_ports:
+                self.connection_status.set(f"❌ {port} no disponible. Puertos: {', '.join(available_ports)}")
+                return
+                
+            self.connection_status.set(f"Estado: {port} encontrado, intentando conectar...")
+            self.root.update_idletasks()
+            
+            # Test 2: Abrir puerto con timeout extendido
+            test_serial = serial.Serial(port, int(baud_rate), timeout=15)
+            
+            self.connection_status.set(f"Estado: {port} abierto, probando comunicación...")
+            self.root.update_idletasks()
+            
+            # Test 3: Limpiar buffers y enviar PING
+            test_serial.flushInput()
+            test_serial.flushOutput()
+            time.sleep(1)  # Dar tiempo al Arduino
+            
+            # Test 4: Multiple PING attempts
+            success = False
+            for attempt in range(5):  # 5 intentos
+                self.connection_status.set(f"Estado: PING #{attempt+1} a {port}...")
+                self.root.update_idletasks()
+                
+                test_serial.write(b"PING\n")
+                time.sleep(0.5)  # Tiempo extra para respuesta
+                
+                # Leer respuesta
+                for _ in range(10):  # Intentar leer 10 líneas
+                    if test_serial.in_waiting > 0:
+                        response = test_serial.readline().decode('utf-8', errors='ignore').strip()
+                        self.connection_status.set(f"Estado: Respuesta: '{response}'")
+                        self.root.update_idletasks()
+                        
+                        if response == "READY":
+                            success = True
+                            break
+                        elif response.startswith("DATA,"):
+                            self.connection_status.set(f"Estado: Arduino enviando datos (sin PING response)")
+                            success = True  # Arduino funciona aunque no responda PING
+                            break
+                    time.sleep(0.2)
+                
+                if success:
+                    break
+                    
+                time.sleep(1)  # Pausa entre intentos
+            
+            test_serial.close()
+            
+            if success:
+                self.connection_status.set(f"✅ {port} funciona! Puede usar 'Conectar' o 'Conectar Directo'")
+                # Auto-seleccionar COM6
+                self.port_combobox.set(port)
+            else:
+                self.connection_status.set(f"⚠️ {port} abierto pero sin respuesta válida del Arduino")
+                
+        except serial.SerialException as e:
+            error_msg = str(e)
+            if "semaphore timeout" in error_msg.lower():
+                self.connection_status.set(f"⚠️ Timeout en {port}. Posibles causas: Arduino ocupado, cable malo, watchdog agresivo")
+            elif "access is denied" in error_msg.lower():
+                self.connection_status.set(f"❌ Acceso denegado a {port}. Cierre otros programas (Arduino IDE, monitor serie)")
+            else:
+                self.connection_status.set(f"❌ Error {port}: {error_msg}")
+        except Exception as e:
+            self.connection_status.set(f"❌ Error inesperado: {str(e)}")
 
     def force_connection(self):
         """Conectar directamente sin verificar PING (útil si Arduino ya está enviando datos)"""
@@ -574,7 +796,7 @@ class MotorControlGUI:
             self.connection_status.set(f"Estado: Conectando directamente a {port}...")
             self.root.update_idletasks()
 
-            self.serial_port = serial.Serial(port, int(baud_rate), timeout=3)
+            self.serial_port = serial.Serial(port, int(baud_rate), timeout=10)
             
             # Conexión directa sin PING
             self.is_connected = True
@@ -588,12 +810,26 @@ class MotorControlGUI:
             error_msg = str(e)
             if "Access is denied" in error_msg:
                 error_msg = f"Acceso denegado a {port}. ¿Otro programa lo usa?"
+            elif "semaphore timeout" in error_msg.lower():
+                error_msg = f"⚠️ Timeout en {port}. Puerto ocupado o Arduino desconectado. Intente otro puerto."
+            elif "cannot find" in error_msg.lower() or "could not open port" in error_msg.lower():
+                error_msg = f"❌ Puerto {port} no encontrado. Verifique conexión USB del Arduino."
+            else:
+                error_msg = f"Error de conexión en {port}: {error_msg}"
             
             self.connection_status.set(f"Estado: {error_msg}")
             if self.serial_port and self.serial_port.is_open:
                 self.serial_port.close()
 
     def disconnect(self):
+        # Enviar comando RESET para limpiar estado del Arduino antes de desconectar
+        if self.serial_port and self.serial_port.is_open:
+            try:
+                self.serial_port.write(b"RESET\n")
+                time.sleep(0.1)  # Dar tiempo al Arduino para procesar
+            except:
+                pass  # Ignorar errores durante la desconexión
+        
         self.is_connected = False
         if self.serial_port and self.serial_port.is_open:
             self.serial_port.close()
@@ -611,10 +847,10 @@ class MotorControlGUI:
             # Decodificar comando para análisis
             try:
                 command_str = command_bytes.decode('utf-8').strip()
-                print(f"Comando enviado: {command_str}")
+                # Comando enviado silenciosamente
                 
                 # Debugging: mostrar lo que estamos analizando
-                print(f"[DEBUG] Analizando comando: '{command_str}' | Starts with FORWARD,: {command_str.startswith('FORWARD,')}")
+                # Analizando comando para actualizar PWM display
                 
                 # Actualizar PWM basado en el comando enviado
                 if command_str.startswith("FORWARD,"):
@@ -623,7 +859,7 @@ class MotorControlGUI:
                         pwm_val = int(pwm_value)
                         self.pin_states['pwm_lh'].set(str(pwm_val))
                         self.pin_states['pwm_rh'].set(str(pwm_val))
-                        print(f"[PWM ACTUALIZADO] PWM LH={pwm_val}, RH={pwm_val}")
+                        # PWM actualizado para ambos motores
                     except (IndexError, ValueError) as e:
                         print(f"[ERROR] No se pudo extraer PWM de '{command_str}': {e}")
                 elif command_str in ["LEFT", "RIGHT", "BACKWARD"]:
@@ -631,13 +867,14 @@ class MotorControlGUI:
                     pwm_val = 150  # Valor por defecto
                     self.pin_states['pwm_lh'].set(str(pwm_val))
                     self.pin_states['pwm_rh'].set(str(pwm_val))
-                    print(f"[PWM ACTUALIZADO] {command_str}: PWM LH={pwm_val}, RH={pwm_val}")
+                    # PWM actualizado para comando específico
                 elif command_str == "STOP":
                     self.pin_states['pwm_lh'].set("0")
                     self.pin_states['pwm_rh'].set("0")
-                    print(f"[PWM ACTUALIZADO] STOP: PWM LH=0, RH=0")
+                    # STOP: PWM reiniciado a 0
                 else:
-                    print(f"[DEBUG] Comando no reconocido para PWM: '{command_str}'")
+                    # Comando no reconocido - sin acción
+                    pass
             except Exception as e:
                 print(f"Error analizando comando: {e}")
 
@@ -783,7 +1020,7 @@ class MotorControlGUI:
             'delay': delay
         }
         self.command_buffer.append(command_data)
-        print(f"[BUFFER] Comando añadido: {command} (cola: {len(self.command_buffer)} comandos)")
+        # Comando añadido al buffer
         
         # Si no se está ejecutando, iniciar ejecución
         if not self.is_executing_buffer:
@@ -795,7 +1032,7 @@ class MotorControlGUI:
         """
         if not self.command_buffer:
             self.is_executing_buffer = False
-            print("[BUFFER] Cola de comandos vacía - ejecución terminada")
+            # Cola de comandos vacía
             return
             
         if self.is_executing_buffer:
@@ -872,6 +1109,28 @@ class MotorControlGUI:
             self.root.after_cancel(self.buffer_timer)
             self.buffer_timer = None
         print("[BUFFER] Buffer limpiado y ejecución detenida")
+
+    def cleanup_initial_state(self):
+        """
+        Limpia el estado inicial para evitar problemas de bucles infinitos
+        """
+        # Limpiar teclas presionadas
+        self.keys_pressed.clear()
+        
+        # Limpiar buffer de comandos
+        self.clear_command_buffer()
+        
+        # Cancelar cualquier timer activo
+        if hasattr(self, 'keyboard_repeat_timer') and self.keyboard_repeat_timer:
+            self.root.after_cancel(self.keyboard_repeat_timer)
+            self.keyboard_repeat_timer = None
+            
+        # Reset de variables de control
+        self.is_turning = False
+        self.turn_direction = None
+        self.current_direction = None
+        
+        print("[CLEANUP] Estado inicial limpiado")
 
     def send_inversion_command(self, motor):
         state = 1 if (self.invert_dir_lh.get() if motor == 'L' else self.invert_dir_rh.get()) else 0
@@ -950,10 +1209,11 @@ class MotorControlGUI:
                             line = line[5:]  # Remover "DATA,"
                         
                         parts = line.split(',')
-                        if len(parts) >= 17:  # Nuevo formato con PID y seguridad
+                        if len(parts) >= 20:  # Nuevo formato con STOP y BRAKE pins
                             try:
                                 (pwm_lh, pwm_rh, rpm_lh, rpm_rh, kmh_lh, kmh_rh, pulses_lh, pulses_rh, 
-                                 pid_enabled, target_lh, target_rh, feedback_lh, feedback_rh, error_lh, error_rh, safety_stop) = parts[:16]
+                                 pid_enabled, target_lh, target_rh, feedback_lh, feedback_rh, error_lh, error_rh,
+                                 stop_lh, stop_rh, brake_lh, brake_rh) = parts[:19]
                                 
                                 # Validar que son números
                                 pwm_lh_val = int(pwm_lh)
@@ -971,7 +1231,10 @@ class MotorControlGUI:
                                 feedback_rh_val = float(feedback_rh)
                                 error_lh_val = float(error_lh)
                                 error_rh_val = float(error_rh)
-                                safety_stop_val = int(safety_stop)
+                                stop_lh_val = int(stop_lh)
+                                stop_rh_val = int(stop_rh)
+                                brake_lh_val = int(brake_lh)
+                                brake_rh_val = int(brake_rh)
                                 
                                 # Actualizar datos para gráficos
                                 with self.data_lock:
@@ -983,7 +1246,7 @@ class MotorControlGUI:
                                     self.kmh_rh_data.append(kmh_rh_val)
                                     self.pulses_lh_data.append(pulses_lh_val)
                                     self.pulses_rh_data.append(pulses_rh_val)
-                                    # Datos PID y Seguridad
+                                    # Datos PID
                                     self.pid_enabled_data.append(pid_enabled_val)
                                     self.target_lh_data.append(target_lh_val)
                                     self.target_rh_data.append(target_rh_val)
@@ -991,7 +1254,16 @@ class MotorControlGUI:
                                     self.feedback_rh_data.append(feedback_rh_val)
                                     self.error_lh_data.append(error_lh_val)
                                     self.error_rh_data.append(error_rh_val)
-                                    self.safety_stop_data.append(safety_stop_val)
+                                    # Datos de pines STOP y BRAKE
+                                    if not hasattr(self, 'stop_lh_data'):
+                                        self.stop_lh_data = deque(maxlen=100)
+                                        self.stop_rh_data = deque(maxlen=100)
+                                        self.brake_lh_data = deque(maxlen=100)
+                                        self.brake_rh_data = deque(maxlen=100)
+                                    self.stop_lh_data.append(stop_lh_val)
+                                    self.stop_rh_data.append(stop_rh_val)
+                                    self.brake_lh_data.append(brake_lh_val)
+                                    self.brake_rh_data.append(brake_rh_val)
                                     self.time_data.append(time.time())
                                     
                                     # Mantener solo los últimos 100 puntos
@@ -1001,17 +1273,17 @@ class MotorControlGUI:
                                                     self.pulses_lh_data, self.pulses_rh_data, 
                                                     self.pid_enabled_data, self.target_lh_data, self.target_rh_data,
                                                     self.feedback_lh_data, self.feedback_rh_data, 
-                                                    self.error_lh_data, self.error_rh_data, self.safety_stop_data, self.time_data]:
+                                                    self.error_lh_data, self.error_rh_data, self.time_data]:
                                         if len(data_list) > max_points:
                                             data_list[:] = data_list[-max_points:]
                                 
-                                # Actualizar labels en tiempo real
-                                self.root.after(0, self.update_telemetry_labels_with_safety, 
+                                # Actualizar labels en tiempo real con estado de pines
+                                self.root.after(0, self.update_telemetry_labels_with_pins, 
                                                pwm_lh_val, pwm_rh_val, rpm_lh_val, rpm_rh_val, 
                                                kmh_lh_val, kmh_rh_val, pulses_lh_val, pulses_rh_val,
                                                pid_enabled_val, target_lh_val, target_rh_val, 
                                                feedback_lh_val, feedback_rh_val, error_lh_val, error_rh_val,
-                                               safety_stop_val)
+                                               stop_lh_val, stop_rh_val, brake_lh_val, brake_rh_val)
                                                
                             except ValueError as e:
                                 print(f"Error parsing safety telemetry: {e}")
@@ -1187,6 +1459,7 @@ class MotorControlGUI:
         new_state = "disabled" if is_offline else "normal"
         self.connect_button.config(state=new_state)
         self.force_connect_button.config(state=new_state)
+        self.test_com6_button.config(state=new_state)
         self.refresh_button.config(state=new_state)
         
         combo_state = "disabled" if is_offline else "readonly"
@@ -1330,6 +1603,9 @@ class MotorControlGUI:
         self.root.bind('<KeyPress>', self.on_key_press)
         self.root.bind('<KeyRelease>', self.on_key_release)
         self.root.bind('<FocusIn>', lambda e: self.root.focus_set())
+        
+        # Limpiar estado inicial después de configurar todo
+        self.cleanup_initial_state()
 
     def on_key_press(self, event):
         """Manejar eventos de tecla presionada - comportamiento como botones virtuales"""
@@ -1446,7 +1722,10 @@ class MotorControlGUI:
         self.schedule_key_repeat(direction)
 
     def schedule_key_repeat(self, command):
-        """Programar repetición automática de comando"""
+        """Programar repetición automática de comando - DESACTIVADO para evitar bucles"""
+        # TEMPORALMENTE DESACTIVADO para evitar bucles infinitos
+        return
+        
         if self.keyboard_repeat_timer:
             self.root.after_cancel(self.keyboard_repeat_timer)
         
@@ -1647,6 +1926,69 @@ class MotorControlGUI:
         except Exception as e:
             print(f"Error updating safety telemetry labels: {e}")
 
+    def update_telemetry_labels_with_pins(self, pwm_lh, pwm_rh, rpm_lh, rpm_rh, kmh_lh, kmh_rh, pulses_lh, pulses_rh,
+                                         pid_enabled, target_lh, target_rh, feedback_lh, feedback_rh, error_lh, error_rh,
+                                         stop_lh, stop_rh, brake_lh, brake_rh):
+        """Actualizar labels de telemetría con estado de pines STOP y BRAKE"""
+        try:
+            # Actualizar PWM (valores existentes)
+            if hasattr(self, 'pin_states'):
+                self.pin_states['pwm_lh'].set(str(pwm_lh))
+                self.pin_states['pwm_rh'].set(str(pwm_rh))
+            
+            # Actualizar telemetría extendida si existe
+            if hasattr(self, 'telemetry_vars'):
+                # Actualizar RPM
+                if 'rpm_lh' in self.telemetry_vars:
+                    self.telemetry_vars['rpm_lh'].set(f"{rpm_lh:.1f}")
+                if 'rpm_rh' in self.telemetry_vars:
+                    self.telemetry_vars['rpm_rh'].set(f"{rpm_rh:.1f}")
+                
+                # Actualizar km/h
+                if 'kmh_lh' in self.telemetry_vars:
+                    self.telemetry_vars['kmh_lh'].set(f"{kmh_lh:.2f}")
+                if 'kmh_rh' in self.telemetry_vars:
+                    self.telemetry_vars['kmh_rh'].set(f"{kmh_rh:.2f}")
+                
+                # Actualizar pulsos
+                if 'pulses_lh' in self.telemetry_vars:
+                    self.telemetry_vars['pulses_lh'].set(str(pulses_lh))
+                if 'pulses_rh' in self.telemetry_vars:
+                    self.telemetry_vars['pulses_rh'].set(str(pulses_rh))
+                
+                # Actualizar datos PID
+                if 'pid_enabled' in self.telemetry_vars:
+                    self.telemetry_vars['pid_enabled'].set("Sí" if pid_enabled else "No")
+                if 'target_lh' in self.telemetry_vars:
+                    self.telemetry_vars['target_lh'].set(f"{target_lh:.1f}")
+                if 'target_rh' in self.telemetry_vars:
+                    self.telemetry_vars['target_rh'].set(f"{target_rh:.1f}")
+                if 'feedback_lh' in self.telemetry_vars:
+                    self.telemetry_vars['feedback_lh'].set(f"{feedback_lh:.2f}")
+                if 'feedback_rh' in self.telemetry_vars:
+                    self.telemetry_vars['feedback_rh'].set(f"{feedback_rh:.2f}")
+                if 'error_lh' in self.telemetry_vars:
+                    self.telemetry_vars['error_lh'].set(f"{error_lh:.2f}")
+                if 'error_rh' in self.telemetry_vars:
+                    self.telemetry_vars['error_rh'].set(f"{error_rh:.2f}")
+                
+                # **NUEVO: Actualizar estado de pines STOP y BRAKE**
+                if 'stop_lh' in self.telemetry_vars:
+                    stop_lh_text = "🟢 HIGH" if stop_lh else "🔴 LOW"
+                    self.telemetry_vars['stop_lh'].set(stop_lh_text)
+                if 'stop_rh' in self.telemetry_vars:
+                    stop_rh_text = "🟢 HIGH" if stop_rh else "🔴 LOW"
+                    self.telemetry_vars['stop_rh'].set(stop_rh_text)
+                if 'brake_lh' in self.telemetry_vars:
+                    brake_lh_text = "🟡 HIGH" if brake_lh else "🟢 LOW"
+                    self.telemetry_vars['brake_lh'].set(brake_lh_text)
+                if 'brake_rh' in self.telemetry_vars:
+                    brake_rh_text = "🟡 HIGH" if brake_rh else "🟢 LOW"
+                    self.telemetry_vars['brake_rh'].set(brake_rh_text)
+                    
+        except Exception as e:
+            print(f"Error updating pin telemetry labels: {e}")
+
     def enable_pid(self):
         """Activar control PID"""
         try:
@@ -1691,6 +2033,10 @@ class MotorControlGUI:
         self.send_robot_command("RESET_SAFETY")
 
     def on_closing(self):
+        # Limpiar todo al cerrar
+        self.keys_pressed.clear()
+        self.clear_command_buffer()
+        
         # Cancelar timer de teclado si está activo
         if hasattr(self, 'keyboard_repeat_timer') and self.keyboard_repeat_timer:
             self.root.after_cancel(self.keyboard_repeat_timer)

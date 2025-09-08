@@ -59,13 +59,6 @@ float trgt_min = 12.0, trgt_max = 25.0;  // Rango target (PWM equivalente)
 float now, prvTime = 0.0, dt = 0.0;      // Variables tiempo PID
 bool pid_enabled = false;                 // Control PID activo/inactivo
 
-// --- Sistema de Seguridad Watchdog ---
-unsigned long last_command_time = 0;     // Última vez que se recibió un comando
-unsigned long last_heartbeat_time = 0;   // Última vez que se envió heartbeat
-bool safety_stop_active = false;         // Estado de parada de seguridad
-#define WATCHDOG_TIMEOUT 3000             // Timeout en ms (3 segundos sin comando = STOP)
-#define HEARTBEAT_INTERVAL 1000           // Enviar heartbeat cada segundo
-
 // --- Variables ---
 unsigned long last_data_time = 0;
 int current_pwm_lh = 0;
@@ -173,9 +166,9 @@ void calculateSpeeds() {
 }
 
 void stopMotors() {
-  // Activar STOP y BRAKE de ambos motores (doble seguridad)
-  digitalWrite(STOP_LH, HIGH);
-  digitalWrite(STOP_RH, HIGH);
+  // Para DETENER los motores: STOP=LOW y BRAKE=HIGH (doble seguridad)
+  digitalWrite(STOP_LH, LOW);   // LOW = DETENER motor
+  digitalWrite(STOP_RH, LOW);   // LOW = DETENER motor
   digitalWrite(BRAKE_LH, HIGH);
   digitalWrite(BRAKE_RH, HIGH);
   
@@ -205,10 +198,18 @@ void stopMotors() {
   pid_enabled = false;
 }
 
+void enableMotors() {
+  // Para HABILITAR movimiento de motores: STOP=HIGH y BRAKE=LOW
+  digitalWrite(STOP_LH, HIGH);   // HIGH = PERMITIR movimiento  
+  digitalWrite(STOP_RH, HIGH);   // HIGH = PERMITIR movimiento
+  digitalWrite(BRAKE_LH, LOW);   // LOW = Liberar frenos
+  digitalWrite(BRAKE_RH, LOW);   // LOW = Liberar frenos
+}
+
 void emergencyStop() {
   // Parada de emergencia inmediata - Sin rampa ni delays
-  digitalWrite(STOP_LH, HIGH);
-  digitalWrite(STOP_RH, HIGH);
+  digitalWrite(STOP_LH, LOW);   // LOW = DETENER inmediatamente
+  digitalWrite(STOP_RH, LOW);   // LOW = DETENER inmediatamente
   digitalWrite(BRAKE_LH, HIGH);
   digitalWrite(BRAKE_RH, HIGH);
   
@@ -229,28 +230,9 @@ void emergencyStop() {
   prevErr_rh = 0.0;
   ramp_active = false;
   pid_enabled = false;
-  safety_stop_active = true;
   
   // Enviar alerta de seguridad
   btSerial.println("EMERGENCY_STOP_ACTIVATED");
-}
-
-void checkWatchdog() {
-  unsigned long current_time = millis();
-  
-  // Verificar si ha pasado demasiado tiempo sin recibir comandos
-  if (current_time - last_command_time > WATCHDOG_TIMEOUT) {
-    if (!safety_stop_active) {
-      emergencyStop();
-      btSerial.println("WATCHDOG_TIMEOUT_SAFETY_STOP");
-    }
-  } else {
-    // Si hay comunicación, desactivar parada de seguridad
-    if (safety_stop_active) {
-      safety_stop_active = false;
-      btSerial.println("SAFETY_STOP_DEACTIVATED");
-    }
-  }
 }
 
 void updateRamp() {
@@ -308,14 +290,13 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(HALL_LH), hallInterruptLH, FALLING);
   attachInterrupt(digitalPinToInterrupt(HALL_RH), hallInterruptRH, FALLING);
   
+  // IMPORTANTE: Inicializar pines STOP en HIGH para permitir movimiento
+  digitalWrite(STOP_LH, HIGH);   // HIGH = PERMITIR movimiento
+  digitalWrite(STOP_RH, HIGH);   // HIGH = PERMITIR movimiento
+  
   // Inicializar variables de velocidad y PID
   last_speed_calc = millis();
   prvTime = millis();
-  
-  // Inicializar sistema de seguridad
-  last_command_time = millis();
-  last_heartbeat_time = millis();
-  safety_stop_active = false;
   
   // Iniciar Bluetooth
   btSerial.begin(38400);
@@ -330,18 +311,13 @@ void setup() {
 }
 
 void loop() {
-  // Verificar sistema de seguridad watchdog
-  checkWatchdog();
-  
   // Calcular tiempo para PID
   now = millis(); 
   dt = (now - prvTime) / 1000.0; 
   prvTime = now;
   
-  // Solo procesar control si no hay parada de seguridad activa
-  if (!safety_stop_active) {
-    // Actualizar rampa de aceleración o aplicar PID
-    if (pid_enabled) {
+  // Actualizar rampa de aceleración o aplicar PID
+  if (pid_enabled) {
       // Modo PID: calcular y aplicar control automático
       float pid_output_lh = calculatePID_LH();
       float pid_output_rh = calculatePID_RH();
@@ -357,52 +333,32 @@ void loop() {
       // Modo rampa tradicional (lazo abierto)
       updateRamp();
     }
-  }
   
   // Calcular velocidades desde Hall Sensors
   calculateSpeeds();
   
-  // Enviar mensaje de vida cada segundo
-  if (millis() - last_heartbeat_time >= HEARTBEAT_INTERVAL) {
-    last_heartbeat_time = millis();
-    String heartbeat_msg = "HEARTBEAT";
-    if (safety_stop_active) {
-      heartbeat_msg += "_SAFETY_STOP_ACTIVE";
-    }
-    btSerial.println(heartbeat_msg);
-    btSerial.flush();
-  }
-
   // Procesar comandos
   if (btSerial.available() > 0) {
     String cmd = btSerial.readStringUntil('\n');
     cmd.trim();
     
-    // Actualizar timestamp de seguridad - Cualquier comando recibido resetea el watchdog
-    last_command_time = millis();
-    
-    // Confirmar recepción
+    // Confirmar recepción sin bloqueo
     btSerial.print("RECIBIDO:");
     btSerial.println(cmd);
-    btSerial.flush();
 
     if (cmd == "PING") {
       btSerial.println("READY");
-    } else if (cmd == "WATCHDOG_STATUS") {
-      // Comando para verificar estado del sistema de seguridad
-      unsigned long time_since_last_cmd = millis() - last_command_time;
-      String status_msg = "WATCHDOG_TIME:" + String(time_since_last_cmd) + "ms";
-      if (safety_stop_active) {
-        status_msg += "_SAFETY_ACTIVE";
-      } else {
-        status_msg += "_NORMAL";
-      }
-      btSerial.println(status_msg);
-    } else if (cmd == "RESET_SAFETY") {
-      // Comando para resetear manualmente el sistema de seguridad
-      safety_stop_active = false;
-      last_command_time = millis();
-      btSerial.println("SAFETY_RESET_OK");
+    } else if (cmd == "RESET" || cmd == "DISCONNECT") {
+      // Comando especial para limpiar estado y permitir desconexión
+      stopMotors();
+      pid_enabled = false;
+      ramp_active = false;
+      target_pwm_lh = target_pwm_rh = 0;
+      current_pwm_lh = current_pwm_rh = 0;
+      target_lh = target_rh = 0.0;
+      btSerial.println("RESET_OK");
+      // Pequeña pausa para procesar desconexión
+      delay(50);
     } else if (cmd.startsWith("PID_ON")) {
       // Activar control PID: PID_ON,target_lh,target_rh
       pid_enabled = true;
@@ -420,8 +376,8 @@ void loop() {
       }
       
       // Configurar motores para PID
-      digitalWrite(STOP_LH, LOW);
-      digitalWrite(STOP_RH, LOW);
+      digitalWrite(STOP_LH, HIGH);
+      digitalWrite(STOP_RH, HIGH);
       digitalWrite(BRAKE_LH, LOW);
       digitalWrite(BRAKE_RH, LOW);
       digitalWrite(DIR_LH, HIGH);
@@ -458,10 +414,7 @@ void loop() {
       }
     } else if (cmd == "FORWARD" || cmd.startsWith("FORWARD,")) {
       // Configurar direcciones para avanzar (ZS-X11H)
-      digitalWrite(STOP_LH, LOW);   // Desactivar STOP
-      digitalWrite(STOP_RH, LOW);   // Desactivar STOP
-      digitalWrite(BRAKE_LH, LOW);
-      digitalWrite(BRAKE_RH, LOW);
+      enableMotors();              // Habilitar motores (STOP=HIGH, BRAKE=LOW)
       digitalWrite(DIR_LH, HIGH);  // Dirección hacia adelante
       digitalWrite(DIR_RH, HIGH);  // Dirección hacia adelante
       
@@ -483,10 +436,7 @@ void loop() {
       last_ramp_time = millis();
     } else if (cmd.startsWith("BACKWARD")) {
       // Configurar direcciones para retroceder (ZS-X11H)
-      digitalWrite(STOP_LH, LOW);   // Desactivar STOP
-      digitalWrite(STOP_RH, LOW);   // Desactivar STOP
-      digitalWrite(BRAKE_LH, LOW);
-      digitalWrite(BRAKE_RH, LOW);
+      enableMotors();              // Habilitar motores (STOP=HIGH, BRAKE=LOW)
       digitalWrite(DIR_LH, LOW);   // Dirección hacia atrás
       digitalWrite(DIR_RH, LOW);   // Dirección hacia atrás
       
@@ -501,10 +451,7 @@ void loop() {
       last_ramp_time = millis();
     } else if (cmd.startsWith("LEFT")) {
       // Giro izquierda: motor izquierdo para, derecho avanza (ZS-X11H)
-      digitalWrite(STOP_LH, LOW);   // Desactivar STOP
-      digitalWrite(STOP_RH, LOW);   // Desactivar STOP
-      digitalWrite(BRAKE_LH, LOW);
-      digitalWrite(BRAKE_RH, LOW);
+      enableMotors();              // Habilitar motores (STOP=HIGH, BRAKE=LOW)
       digitalWrite(DIR_LH, HIGH);
       digitalWrite(DIR_RH, HIGH);
       
@@ -519,10 +466,7 @@ void loop() {
       last_ramp_time = millis();
     } else if (cmd.startsWith("RIGHT")) {
       // Giro derecha: motor derecho para, izquierdo avanza (ZS-X11H)
-      digitalWrite(STOP_LH, LOW);   // Desactivar STOP
-      digitalWrite(STOP_RH, LOW);   // Desactivar STOP
-      digitalWrite(BRAKE_LH, LOW);
-      digitalWrite(BRAKE_RH, LOW);
+      enableMotors();              // Habilitar motores (STOP=HIGH, BRAKE=LOW)
       digitalWrite(DIR_LH, HIGH);
       digitalWrite(DIR_RH, HIGH);
       
@@ -540,12 +484,18 @@ void loop() {
     }
   }
 
-  // Enviar telemetría cada 500ms (reducir frecuencia para mayor estabilidad)
-  if (millis() - last_data_time >= 500) {
+  // Enviar telemetría cada 1000ms (reducir aún más la frecuencia)
+  if (millis() - last_data_time >= 1000) {
     last_data_time = millis();
     
-    // Construir mensaje completo con velocidades reales, datos PID y estado de seguridad
-    // Formato: DATA,pwm_lh,pwm_rh,rpm_lh,rpm_rh,kmh_lh,kmh_rh,pulses_lh,pulses_rh,pid_enabled,target_lh,target_rh,feedback_lh,feedback_rh,error_lh,error_rh,safety_stop
+    // Leer estado actual de los pines STOP y BRAKE
+    int stop_lh_state = digitalRead(STOP_LH);
+    int stop_rh_state = digitalRead(STOP_RH);
+    int brake_lh_state = digitalRead(BRAKE_LH);
+    int brake_rh_state = digitalRead(BRAKE_RH);
+    
+    // Construir mensaje completo con velocidades reales, datos PID y estado de pines
+    // Formato: DATA,pwm_lh,pwm_rh,rpm_lh,rpm_rh,kmh_lh,kmh_rh,pulses_lh,pulses_rh,pid_enabled,target_lh,target_rh,feedback_lh,feedback_rh,error_lh,error_rh,stop_lh,stop_rh,brake_lh,brake_rh
     String data_msg = "DATA," + String(current_pwm_lh) + "," + String(current_pwm_rh) + "," +
                       String(rpm_lh, 1) + "," + String(rpm_rh, 1) + "," +
                       String(kmh_lh, 2) + "," + String(kmh_rh, 2) + "," +
@@ -554,9 +504,10 @@ void loop() {
                       String(target_lh, 1) + "," + String(target_rh, 1) + "," +
                       String(feedback_lh, 2) + "," + String(feedback_rh, 2) + "," +
                       String(error_lh, 2) + "," + String(error_rh, 2) + "," +
-                      String(safety_stop_active ? 1 : 0);
+                      String(stop_lh_state) + "," + String(stop_rh_state) + "," +
+                      String(brake_lh_state) + "," + String(brake_rh_state);
+    
+    // Envío sin bloqueo - NO usar flush() ni delay()
     btSerial.println(data_msg);
-    btSerial.flush(); // Asegurar envío inmediato
-    delay(10); // Pequeña pausa para estabilidad
   }
 }
