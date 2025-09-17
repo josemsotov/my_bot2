@@ -288,9 +288,7 @@ void updateRamp() {
       ramp_complete = false;
     }
     
-    // Aplicar velocidad actual a los motores
-    analogWrite(SPEED_LH, current_speed_lh);
-    analogWrite(SPEED_RH, current_speed_rh);
+    // Nota: PWM se aplica en el loop principal, no aquí
     
     if (ramp_complete) {
       ramp_active = false;
@@ -316,19 +314,25 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(TACHO_LH), tachoInterruptLH, FALLING);
   attachInterrupt(digitalPinToInterrupt(TACHO_RH), tachoInterruptRH, FALLING);
   
-  // IMPORTANTE: Inicializar motores habilitados
-  digitalWrite(ENABLE_LH, HIGH);   // Habilitar motor izquierdo
-  digitalWrite(ENABLE_RH, HIGH);   // Habilitar motor derecho
+  // CRÍTICO: Inicializar PWM a 0 ANTES de habilitar motores
+  analogWrite(SPEED_LH, 0);        // PWM motor izquierdo = 0
+  analogWrite(SPEED_RH, 0);        // PWM motor derecho = 0
+  digitalWrite(DIR_LH, LOW);       // Dirección inicial segura
+  digitalWrite(DIR_RH, LOW);       // Dirección inicial segura
   
   // Inicializar variables de velocidad y PID
   last_speed_calc = millis();
   prvTime = millis();
+  current_speed_lh = 0;            // Asegurar variables en 0
+  current_speed_rh = 0;            // Asegurar variables en 0
+  target_speed_lh = 0;
+  target_speed_rh = 0;
   
   // Iniciar comunicación USB Serial
   Serial.begin(115200);
   delay(500);
   
-  // Parar motores (estado inicial seguro)
+  // Parar motores (estado inicial seguro) - esto ahora habilita motores DESPUÉS de configuración
   stopMotors();
   
   // Mensaje de inicio
@@ -358,6 +362,10 @@ void loop() {
     } else {
       // Modo rampa tradicional (lazo abierto)
       updateRamp();
+      
+      // CRÍTICO: Aplicar PWM siempre, incluso cuando la rampa no está activa
+      analogWrite(SPEED_LH, current_speed_lh);
+      analogWrite(SPEED_RH, current_speed_rh);
     }
   
   // Calcular velocidades desde Tacómetros
