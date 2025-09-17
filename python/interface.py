@@ -70,6 +70,9 @@ class MotorControlGUI:
         # --- Datos de Seguridad ---
         self.safety_stop_data = deque(maxlen=self.max_data_points)
         
+        # --- Threading lock para datos compartidos ---
+        self.data_lock = threading.Lock()
+        
         self.start_time = time.time()
 
         # --- Variables para control por teclado ---
@@ -133,7 +136,34 @@ class MotorControlGUI:
         # --- Estilos ---
         self.style = ttk.Style()
         self.setup_styles()
+        
+        # --- Crear la interfaz ---
+        self.create_interface()
 
+    def safe_int(self, value, default=0):
+        """Convierte seguramente un valor a int"""
+        try:
+            if value == '' or value is None:
+                return default
+            return int(float(value))  # Convertir primero a float para manejar "0.00"
+        except (ValueError, TypeError):
+            return default
+    
+    def safe_float(self, value, default=0.0):
+        """Convierte seguramente un valor a float"""
+        try:
+            if value == '' or value is None:
+                return default
+            return float(value)
+        except (ValueError, TypeError):
+            return default
+
+    def setup_styles(self):
+        """Configura los estilos de la interfaz"""
+        pass  # Los estilos se configuran individualmente en cada widget
+
+    def create_interface(self):
+        """Crea todos los widgets de la interfaz"""
         # --- Layout Principal ---
         main_frame = ttk.Frame(self.root, padding="10")
         main_frame.pack(fill="both", expand=True)
@@ -1345,27 +1375,27 @@ class MotorControlGUI:
                                  pid_enabled, target_lh, target_rh, feedback_lh, feedback_rh, error_lh, error_rh,
                                  enable_lh, enable_rh, dir_lh, dir_rh, open_loop_mode) = parts[:20]
                                 
-                                # Validar que son números
-                                speed_lh_val = int(speed_lh)
-                                speed_rh_val = int(speed_rh)
-                                rpm_lh_val = float(rpm_lh)
-                                rpm_rh_val = float(rpm_rh)
-                                kmh_lh_val = float(kmh_lh)
-                                kmh_rh_val = float(kmh_rh)
-                                pulses_lh_val = int(pulses_lh)
-                                pulses_rh_val = int(pulses_rh)
-                                pid_enabled_val = int(pid_enabled)
-                                target_lh_val = float(target_lh)
-                                target_rh_val = float(target_rh)
-                                feedback_lh_val = float(feedback_lh)
-                                feedback_rh_val = float(feedback_rh)
-                                error_lh_val = float(error_lh)
-                                error_rh_val = float(error_rh)
-                                enable_lh_val = int(enable_lh)
-                                enable_rh_val = int(enable_rh)
-                                dir_lh_val = int(dir_lh)
-                                dir_rh_val = int(dir_rh)
-                                open_loop_mode_val = int(open_loop_mode)
+                                # Validar que son números con conversión segura
+                                speed_lh_val = self.safe_int(speed_lh)
+                                speed_rh_val = self.safe_int(speed_rh)
+                                rpm_lh_val = self.safe_float(rpm_lh)
+                                rpm_rh_val = self.safe_float(rpm_rh)
+                                kmh_lh_val = self.safe_float(kmh_lh)
+                                kmh_rh_val = self.safe_float(kmh_rh)
+                                pulses_lh_val = self.safe_int(pulses_lh)
+                                pulses_rh_val = self.safe_int(pulses_rh)
+                                pid_enabled_val = self.safe_int(pid_enabled)
+                                target_lh_val = self.safe_float(target_lh)
+                                target_rh_val = self.safe_float(target_rh)
+                                feedback_lh_val = self.safe_float(feedback_lh)
+                                feedback_rh_val = self.safe_float(feedback_rh)
+                                error_lh_val = self.safe_float(error_lh)
+                                error_rh_val = self.safe_float(error_rh)
+                                enable_lh_val = self.safe_int(enable_lh)
+                                enable_rh_val = self.safe_int(enable_rh)
+                                dir_lh_val = self.safe_int(dir_lh)
+                                dir_rh_val = self.safe_int(dir_rh)
+                                open_loop_mode_val = self.safe_int(open_loop_mode)
                                 
                                 # Actualizar datos para gráficos
                                 with self.data_lock:
@@ -1424,22 +1454,22 @@ class MotorControlGUI:
                                 (pwm_lh, pwm_rh, rpm_lh, rpm_rh, kmh_lh, kmh_rh, pulses_lh, pulses_rh, 
                                  pid_enabled, target_lh, target_rh, feedback_lh, feedback_rh, error_lh, error_rh) = parts[:15]
                                 
-                                # Validar que son números
-                                pwm_lh_val = int(pwm_lh)
-                                pwm_rh_val = int(pwm_rh)
-                                rpm_lh_val = float(rpm_lh)
-                                rpm_rh_val = float(rpm_rh)
-                                kmh_lh_val = float(kmh_lh)
-                                kmh_rh_val = float(kmh_rh)
-                                pulses_lh_val = int(pulses_lh)
-                                pulses_rh_val = int(pulses_rh)
-                                pid_enabled_val = int(pid_enabled)
-                                target_lh_val = float(target_lh)
-                                target_rh_val = float(target_rh)
-                                feedback_lh_val = float(feedback_lh)
-                                feedback_rh_val = float(feedback_rh)
-                                error_lh_val = float(error_lh)
-                                error_rh_val = float(error_rh)
+                                # Validar que son números con conversión segura
+                                pwm_lh_val = self.safe_int(pwm_lh)
+                                pwm_rh_val = self.safe_int(pwm_rh)
+                                rpm_lh_val = self.safe_float(rpm_lh)
+                                rpm_rh_val = self.safe_float(rpm_rh)
+                                kmh_lh_val = self.safe_float(kmh_lh)
+                                kmh_rh_val = self.safe_float(kmh_rh)
+                                pulses_lh_val = self.safe_int(pulses_lh)
+                                pulses_rh_val = self.safe_int(pulses_rh)
+                                pid_enabled_val = self.safe_int(pid_enabled)
+                                target_lh_val = self.safe_float(target_lh)
+                                target_rh_val = self.safe_float(target_rh)
+                                feedback_lh_val = self.safe_float(feedback_lh)
+                                feedback_rh_val = self.safe_float(feedback_rh)
+                                error_lh_val = self.safe_float(error_lh)
+                                error_rh_val = self.safe_float(error_rh)
                                 
                                 # Actualizar datos para gráficos
                                 with self.data_lock:
@@ -1485,15 +1515,15 @@ class MotorControlGUI:
                         elif len(parts) >= 8:  # Formato extendido sin PID (compatibilidad)
                             try:
                                 pwm_lh, pwm_rh, rpm_lh, rpm_rh, kmh_lh, kmh_rh, pulses_lh, pulses_rh = parts[:8]
-                                # Validar que son números
-                                pwm_lh_val = int(pwm_lh)
-                                pwm_rh_val = int(pwm_rh)
-                                rpm_lh_val = float(rpm_lh)
-                                rpm_rh_val = float(rpm_rh)
-                                kmh_lh_val = float(kmh_lh)
-                                kmh_rh_val = float(kmh_rh)
-                                pulses_lh_val = int(pulses_lh)
-                                pulses_rh_val = int(pulses_rh)
+                                # Validar que son números con conversión segura
+                                pwm_lh_val = self.safe_int(pwm_lh)
+                                pwm_rh_val = self.safe_int(pwm_rh)
+                                rpm_lh_val = self.safe_float(rpm_lh)
+                                rpm_rh_val = self.safe_float(rpm_rh)
+                                kmh_lh_val = self.safe_float(kmh_lh)
+                                kmh_rh_val = self.safe_float(kmh_rh)
+                                pulses_lh_val = self.safe_int(pulses_lh)
+                                pulses_rh_val = self.safe_int(pulses_rh)
                                 
                                 # Actualizar datos para gráficos
                                 with self.data_lock:
@@ -1526,11 +1556,11 @@ class MotorControlGUI:
                         elif len(parts) >= 4:  # Formato legacy (compatibilidad)
                             try:
                                 pwm_lh, pwm_rh, pulses_lh, pulses_rh = parts[:4]
-                                # Validar que son números
-                                pwm_lh_val = int(pwm_lh)
-                                pwm_rh_val = int(pwm_rh)
-                                pulses_lh_val = int(pulses_lh)
-                                pulses_rh_val = int(pulses_rh)
+                                # Validar que son números con conversión segura
+                                pwm_lh_val = self.safe_int(pwm_lh)
+                                pwm_rh_val = self.safe_int(pwm_rh)
+                                pulses_lh_val = self.safe_int(pulses_lh)
+                                pulses_rh_val = self.safe_int(pulses_rh)
                                 
                                 # Actualizar variables de telemetría
                                 # Ya no necesitamos rpm_lh/rpm_rh, PWM Actual usa pin_states
