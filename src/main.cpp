@@ -16,7 +16,7 @@
 // --- Constantes para cálculo de velocidad ---
 #define WHEEL_DIAMETER 0.22     // Diámetro rueda en metros (22 cm)
 #define WHEEL_CIRCUMFERENCE (PI * WHEEL_DIAMETER)  // Circunferencia = π × 0.22 = 0.6911 m
-#define PULSES_PER_REV 3        // 3 sensores hall por revolución
+#define PULSES_PER_REV 90       // 90 pulsos por revolución (encoder actualizado)
 
 // --- Variables para Tacómetros y PID ---
 volatile unsigned long pulses_lh = 0;    // Contador pulsos motor izquierdo
@@ -52,6 +52,10 @@ float now, prvTime = 0.0, dt = 0.0;      // Variables tiempo PID
 bool pid_enabled = false;                 // Control PID activo/inactivo
 bool open_loop_mode = true;               // true = Lazo Abierto, false = Lazo Cerrado (PID)
 
+// --- Variables de inversión de dirección ---
+bool invert_dir_lh = false;               // Invertir dirección motor izquierdo
+bool invert_dir_rh = false;               // Invertir dirección motor derecho
+
 // --- Variables ---
 unsigned long last_data_time = 0;
 int current_speed_lh = 0;       // Velocidad analógica actual motor izquierdo (0-255)
@@ -62,7 +66,7 @@ int target_speed_lh = 0;        // Velocidad objetivo motor izquierdo
 int target_speed_rh = 0;        // Velocidad objetivo motor derecho
 unsigned long last_ramp_time = 0;
 bool ramp_active = false;
-#define RAMP_STEP 5      // Incremento por paso
+#define RAMP_STEP 2      // Incremento por paso (cambiado de 5 a 2)
 #define RAMP_DELAY 50    // ms entre pasos
 
 // --- Funciones de interrupción para Tacómetros (3 sensores hall por motor) ---
@@ -156,6 +160,43 @@ void calculateSpeeds() {
     prev_pulses_rh = pulses_rh;
     last_speed_calc = current_time;
   }
+}
+
+// --- Funciones auxiliares para manejo de dirección con inversión ---
+void setDirection(bool is_forward) {
+  // Calcular dirección real considerando inversión
+  bool dir_lh_actual = is_forward;
+  bool dir_rh_actual = !is_forward;  // Robot diferencial: RH opuesto a LH
+  
+  // Aplicar inversión si está habilitada
+  if (invert_dir_lh) dir_lh_actual = !dir_lh_actual;
+  if (invert_dir_rh) dir_rh_actual = !dir_rh_actual;
+  
+  // Escribir direcciones a los pines
+  digitalWrite(DIR_LH, dir_lh_actual ? HIGH : LOW);
+  digitalWrite(DIR_RH, dir_rh_actual ? HIGH : LOW);
+}
+
+void setDirectionForTurn(char turn_direction) {
+  bool dir_lh_actual, dir_rh_actual;
+  
+  if (turn_direction == 'L') {
+    // Giro izquierda: LH para (dirección no importa), RH hacia adelante
+    dir_lh_actual = true;   // No importa porque LH será 0
+    dir_rh_actual = false;  // RH hacia adelante para robot diferencial
+  } else {
+    // Giro derecha: LH hacia adelante, RH para (dirección no importa)
+    dir_lh_actual = true;   // LH hacia adelante para robot diferencial
+    dir_rh_actual = false;  // No importa porque RH será 0
+  }
+  
+  // Aplicar inversión si está habilitada
+  if (invert_dir_lh) dir_lh_actual = !dir_lh_actual;
+  if (invert_dir_rh) dir_rh_actual = !dir_rh_actual;
+  
+  // Escribir direcciones a los pines
+  digitalWrite(DIR_LH, dir_lh_actual ? HIGH : LOW);
+  digitalWrite(DIR_RH, dir_rh_actual ? HIGH : LOW);
 }
 
 void stopMotors() {
@@ -360,9 +401,8 @@ void loop() {
         target_lh = target_rh = 15.0; // Target por defecto
       }
       
-      // Configurar motores para PID con direcciones correctas para robot diferencial
-      digitalWrite(DIR_LH, HIGH);  // Motor izquierdo hacia adelante
-      digitalWrite(DIR_RH, LOW);   // Motor derecho hacia adelante (opuesto para diferencial)
+      // Configurar motores para PID con direcciones correctas usando función auxiliar
+      setDirection(true);  // Ambos motores hacia adelante para robot diferencial
       
       Serial.println("PID_ACTIVADO");
     } else if (cmd == "PID_OFF") {
@@ -425,10 +465,9 @@ void loop() {
         Serial.println("ERROR_MODO_CERRADO_ACTIVO");
       }
     } else if (cmd == "FORWARD" || cmd.startsWith("FORWARD,")) {
-      // Configurar direcciones para avanzar - Robot Diferencial
+      // Configurar direcciones para avanzar usando función auxiliar
       enableMotors();              // Motores ya habilitados
-      digitalWrite(DIR_LH, HIGH);  // Motor izquierdo hacia adelante
-      digitalWrite(DIR_RH, LOW);   // Motor derecho hacia adelante (OPUESTO para robot diferencial)
+      setDirection(true);          // Configurar dirección hacia adelante con inversión
       
       // Manejar FORWARD con velocidad variable y rampa suave
       if (cmd.startsWith("FORWARD,")) {
@@ -447,10 +486,9 @@ void loop() {
       ramp_active = true;
       last_ramp_time = millis();
     } else if (cmd.startsWith("BACKWARD")) {
-      // Configurar direcciones para retroceder - Robot Diferencial
+      // Configurar direcciones para retroceder usando función auxiliar
       enableMotors();              // Motores ya habilitados
-      digitalWrite(DIR_LH, LOW);   // Motor izquierdo hacia atrás
-      digitalWrite(DIR_RH, HIGH);  // Motor derecho hacia atrás (OPUESTO para robot diferencial)
+      setDirection(false);         // Configurar dirección hacia atrás con inversión
       
       int speed = 150;
       if (cmd.indexOf(',') > 0) {
@@ -462,35 +500,53 @@ void loop() {
       ramp_active = true;
       last_ramp_time = millis();
     } else if (cmd.startsWith("LEFT")) {
-      // Giro izquierda: motor izquierdo hacia atrás, derecho hacia adelante
+      // Giro izquierda diferencial: motor izquierdo PARA, derecho hacia adelante
       enableMotors();              // Motores ya habilitados
-      digitalWrite(DIR_LH, LOW);   // Motor izquierdo gira hacia atrás
-      digitalWrite(DIR_RH, LOW);   // Motor derecho gira hacia adelante
+      setDirectionForTurn('L');    // Configurar direcciones para giro izquierda con inversión
       
-      int speed = 150;
+      int speed = 14;  // PWM fijo para giros
       if (cmd.indexOf(',') > 0) {
         speed = cmd.substring(cmd.indexOf(',') + 1).toInt();
         speed = constrain(speed, 0, 255);
       }
-      target_speed_lh = speed;   // Motor izquierdo gira hacia atrás
-      target_speed_rh = speed;   // Motor derecho gira hacia adelante
+      target_speed_lh = 0;       // Motor izquierdo PARADO
+      target_speed_rh = speed;   // Motor derecho en movimiento
       ramp_active = true;
       last_ramp_time = millis();
     } else if (cmd.startsWith("RIGHT")) {
-      // Giro derecha: motor izquierdo hacia adelante, derecho hacia atrás
+      // Giro derecha diferencial: motor derecho PARA, izquierdo hacia adelante
       enableMotors();              // Motores ya habilitados
-      digitalWrite(DIR_LH, HIGH);  // Motor izquierdo gira hacia adelante
-      digitalWrite(DIR_RH, HIGH);  // Motor derecho gira hacia atrás
+      setDirectionForTurn('R');    // Configurar direcciones para giro derecha con inversión
       
-      int speed = 150;
+      int speed = 14;  // PWM fijo para giros
       if (cmd.indexOf(',') > 0) {
         speed = cmd.substring(cmd.indexOf(',') + 1).toInt();
         speed = constrain(speed, 0, 255);
       }
-      target_speed_lh = speed;   // Motor izquierdo gira hacia adelante
-      target_speed_rh = speed;   // Motor derecho gira hacia atrás
+      target_speed_lh = speed;   // Motor izquierdo en movimiento
+      target_speed_rh = 0;      // Motor derecho PARADO
       ramp_active = true;
       last_ramp_time = millis();
+    } else if (cmd.startsWith("INVERT")) {
+      // Comando para invertir dirección: INVERT,L,1 o INVERT,R,0
+      if (cmd.indexOf(',') > 0) {
+        String params = cmd.substring(7); // Después de "INVERT,"
+        int comma_pos = params.indexOf(',');
+        if (comma_pos > 0) {
+          char motor = params.charAt(0);  // 'L' o 'R'
+          int state = params.substring(comma_pos + 1).toInt();  // 0 o 1
+          
+          if (motor == 'L') {
+            invert_dir_lh = (state == 1);
+            Serial.print("INVERT_LH_");
+            Serial.println(invert_dir_lh ? "ON" : "OFF");
+          } else if (motor == 'R') {
+            invert_dir_rh = (state == 1);
+            Serial.print("INVERT_RH_");
+            Serial.println(invert_dir_rh ? "ON" : "OFF");
+          }
+        }
+      }
     } else if (cmd == "STOP") {
       stopMotors();
     }

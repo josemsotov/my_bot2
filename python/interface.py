@@ -22,12 +22,14 @@ class MotorControlGUI:
         self.serial_port = None
         self.is_connected = False
         self.reading_thread = None
-        self.data_lock = threading.Lock()  # Lock para acceso thread-safe a datos
         self.operation_mode = tk.StringVar(value="Offline")
         self.wheel_diameter_cm = 22.0
         
         # --- Variable para controlar SPEED de avance ---
-        self.forward_speed = 0  # SPEED inicial SEGURO - empieza en 0
+        self.forward_speed = 2  # SPEED inicial - empieza en 2 (incrementos de 2)
+        
+        # --- Variable para controlar SPEED de retroceso ---
+        self.backward_speed = 2  # SPEED inicial - empieza en 2 (incrementos de 2)
 
         # --- Buffer de comandos para ejecución secuencial ---
         self.command_buffer = deque()
@@ -243,7 +245,16 @@ class MotorControlGUI:
         ttk.Button(turn_frame, text="◄ Girar LH", command=lambda: self.send_robot_command("LEFT")).pack(side="left", fill="x", expand=True, padx=(0,2))
         ttk.Button(turn_frame, text="Girar RH ►", command=lambda: self.send_robot_command("RIGHT")).pack(side="right", fill="x", expand=True, padx=(2,0))
         
-        ttk.Button(frame, text="▼\nRetroceder", command=lambda: self.send_robot_command("BACKWARD")).pack(fill="x", pady=2)
+        # Controles de retroceso con PWM variable
+        backward_frame = ttk.Frame(frame)
+        backward_frame.pack(fill="x", pady=2)
+        ttk.Button(backward_frame, text="▼+\nRetroceder+", command=lambda: self.send_robot_command("BACKWARD+")).pack(side="left", fill="x", expand=True, padx=(0,2))
+        ttk.Button(backward_frame, text="▼-\nRetroceder-", command=lambda: self.send_robot_command("BACKWARD-")).pack(side="right", fill="x", expand=True, padx=(2,0))
+        
+        # Mostrar velocidad actual de retroceso (incrementos de 2)
+        self.backward_speed_label = ttk.Label(frame, text=f"SPEED Retroceso: {self.backward_speed}")
+        self.backward_speed_label.pack(fill="x", pady=2)
+        
         ttk.Button(frame, text="■\nPARADA", command=lambda: self.send_robot_command("STOP"), style="Stop.TButton").pack(fill="x", pady=(10, 2))
         
         settings_frame = ttk.LabelFrame(frame, text="Ajustes", padding="10")
@@ -694,60 +705,86 @@ class MotorControlGUI:
             self.connection_status.set(f"Estado: Conectando a {port} @ {baud_rate}...")
             self.root.update_idletasks()
 
-            self.serial_port = serial.Serial(port, int(baud_rate), timeout=10)
+            # Conexión más robusta con timeout reducido
+            self.serial_port = serial.Serial(port, int(baud_rate), timeout=3)
             
-            # Test connection with multiple PING attempts
+            # Limpiar buffers
             self.serial_port.flushInput()
             self.serial_port.flushOutput()
+            time.sleep(0.5)  # Dar tiempo al Arduino para inicializarse
             
+            # Intentar comunicación con PING
             success = False
+            print(f"[CONEXIÓN] Intentando conectar a {port}...")
+            
             for attempt in range(3):
-                self.serial_port.write(b"PING\n")
-                time.sleep(0.2)  # Give Arduino time to process
+                print(f"[CONEXIÓN] Intento {attempt + 1}/3...")
+                self.connection_status.set(f"Estado: Intento {attempt + 1}/3 en {port}...")
+                self.root.update_idletasks()
                 
-                # Read multiple lines to find READY response
-                for _ in range(5):  # Try reading up to 5 lines
+                # Enviar PING
+                self.serial_port.write(b"PING\n")
+                time.sleep(0.3)
+                
+                # Leer respuesta con múltiples intentos
+                for read_attempt in range(8):  # Aumentado a 8 intentos
                     if self.serial_port.in_waiting > 0:
-                        response = self.serial_port.readline().decode('utf-8', errors='ignore').strip()
-                        
-                        if response == "READY":
-                            success = True
-                            break
-                        elif response.startswith("DATA,"):
-                            # Arduino is sending telemetry, so it's working
-                            # Let's try to establish clean communication
+                        try:
+                            response = self.serial_port.readline().decode('utf-8', errors='ignore').strip()
+                            print(f"[CONEXIÓN] Respuesta: '{response}'")
+                            
+                            if response == "READY":
+                                print(f"[CONEXIÓN] ✅ READY recibido!")
+                                success = True
+                                break
+                            elif response.startswith("DATA,"):
+                                print(f"[CONEXIÓN] ✅ Arduino enviando datos - conexión exitosa")
+                                success = True
+                                break
+                            elif response and len(response) > 0:
+                                print(f"[CONEXIÓN] Respuesta válida recibida: {response}")
+                                # Cualquier respuesta válida indica que Arduino está funcionando
+                                success = True
+                                break
+                        except UnicodeDecodeError:
+                            print(f"[CONEXIÓN] Error de decodificación, continuando...")
                             continue
-                    time.sleep(0.1)
+                    time.sleep(0.2)
                 
                 if success:
                     break
-                
-                # Clear any remaining data
+                    
+                # Limpiar buffer antes del siguiente intento
                 self.serial_port.flushInput()
                 time.sleep(0.5)
 
             if success:
                 self.is_connected = True
                 self.connect_button.config(text="Desconectar")
-                self.connection_status.set(f"Estado: Conectado a {port}")
+                self.connection_status.set(f"Estado: ✅ Conectado a {port}")
+                print(f"[CONEXIÓN] ✅ Conexión exitosa a {port}")
+                
+                # Iniciar hilo de lectura
                 self.reading_thread = threading.Thread(target=self.read_serial_data, daemon=True)
                 self.reading_thread.start()
             else:
-                self.connection_status.set(f"Estado: Sin respuesta READY válida de {port}")
+                self.connection_status.set(f"Estado: ⚠️ Sin respuesta válida de {port} - Pruebe 'Conectar Directo'")
+                print(f"[CONEXIÓN] ❌ Sin respuesta válida de {port}")
                 self.serial_port.close()
 
         except serial.SerialException as e:
-            error_msg = str(e)
-            if "Access is denied" in error_msg:
-                error_msg = f"Acceso denegado a {port}. ¿Otro programa lo usa?"
-            elif "semaphore timeout" in error_msg.lower():
-                error_msg = f"⚠️ Timeout en {port}. Puerto ocupado o Arduino desconectado. Intente otro puerto."
-            elif "cannot find" in error_msg.lower() or "could not open port" in error_msg.lower():
-                error_msg = f"❌ Puerto {port} no encontrado. Verifique conexión USB del Arduino."
+            error_msg = str(e).lower()
+            if "access is denied" in error_msg:
+                final_msg = f"❌ Acceso denegado a {port}. Cierre Arduino IDE o monitor serie"
+            elif "semaphore timeout" in error_msg:
+                final_msg = f"⚠️ Timeout en {port}. Arduino ocupado o cable malo"
+            elif "cannot find" in error_msg or "could not open port" in error_msg:
+                final_msg = f"❌ Puerto {port} no encontrado. Verifique conexión USB"
             else:
-                error_msg = f"Error de conexión en {port}: {error_msg}"
+                final_msg = f"❌ Error en {port}: {str(e)}"
             
-            self.connection_status.set(f"Estado: {error_msg}")
+            print(f"[CONEXIÓN] {final_msg}")
+            self.connection_status.set(f"Estado: {final_msg}")
             if self.serial_port and self.serial_port.is_open:
                 self.serial_port.close()
 
@@ -843,31 +880,52 @@ class MotorControlGUI:
             return
 
         try:
-            self.connection_status.set(f"Estado: Conectando directamente a {port}...")
+            self.connection_status.set(f"Estado: Forzando conexión a {port}...")
             self.root.update_idletasks()
+            print(f"[FORZAR CONEXIÓN] Conectando directamente a {port}...")
 
-            self.serial_port = serial.Serial(port, int(baud_rate), timeout=10)
+            # Conexión directa con timeout corto
+            self.serial_port = serial.Serial(port, int(baud_rate), timeout=2)
             
-            # Conexión directa sin PING
-            self.is_connected = True
-            self.connect_button.config(text="Desconectar")
-            self.force_connect_button.config(text="Desconectar")
-            self.connection_status.set(f"Estado: Conectado directamente a {port}")
-            self.reading_thread = threading.Thread(target=self.read_serial_data, daemon=True)
-            self.reading_thread.start()
+            # Limpiar buffers
+            self.serial_port.flushInput()
+            self.serial_port.flushOutput()
+            time.sleep(0.2)
+            
+            # Verificar que el puerto se abrió correctamente
+            if self.serial_port.is_open:
+                self.is_connected = True
+                self.connect_button.config(text="Desconectar")
+                self.force_connect_button.config(text="Desconectar")
+                self.connection_status.set(f"Estado: ✅ Conectado directamente a {port}")
+                print(f"[FORZAR CONEXIÓN] ✅ Conexión directa exitosa a {port}")
+                
+                # Iniciar hilo de lectura
+                self.reading_thread = threading.Thread(target=self.read_serial_data, daemon=True)
+                self.reading_thread.start()
+                
+                # Enviar comando de test opcional
+                try:
+                    self.serial_port.write(b"STATUS\n")
+                    print(f"[FORZAR CONEXIÓN] Comando STATUS enviado")
+                except:
+                    pass  # Ignorar errores en comando de test
+            else:
+                raise serial.SerialException("No se pudo abrir el puerto")
 
         except serial.SerialException as e:
-            error_msg = str(e)
-            if "Access is denied" in error_msg:
-                error_msg = f"Acceso denegado a {port}. ¿Otro programa lo usa?"
-            elif "semaphore timeout" in error_msg.lower():
-                error_msg = f"⚠️ Timeout en {port}. Puerto ocupado o Arduino desconectado. Intente otro puerto."
-            elif "cannot find" in error_msg.lower() or "could not open port" in error_msg.lower():
-                error_msg = f"❌ Puerto {port} no encontrado. Verifique conexión USB del Arduino."
+            error_msg = str(e).lower()
+            if "access is denied" in error_msg:
+                final_msg = f"❌ Acceso denegado a {port}. Cierre Arduino IDE o monitor serie"
+            elif "semaphore timeout" in error_msg:
+                final_msg = f"⚠️ Timeout en {port}. Arduino ocupado o desconectado"
+            elif "cannot find" in error_msg or "could not open port" in error_msg:
+                final_msg = f"❌ Puerto {port} no encontrado. Verifique conexión USB"
             else:
-                error_msg = f"Error de conexión en {port}: {error_msg}"
+                final_msg = f"❌ Error forzando conexión: {str(e)}"
             
-            self.connection_status.set(f"Estado: {error_msg}")
+            print(f"[FORZAR CONEXIÓN] {final_msg}")
+            self.connection_status.set(f"Estado: {final_msg}")
             if self.serial_port and self.serial_port.is_open:
                 self.serial_port.close()
 
@@ -911,7 +969,7 @@ class MotorControlGUI:
                         self.pin_states['pwm_rh'].set(str(pwm_val))
                         # PWM actualizado para ambos motores
                     except (IndexError, ValueError) as e:
-                        print(f"[ERROR] No se pudo extraer SPEED de '{command_str}': {e}")
+                        print(f"[ERROR] No se pudo extraer PWM de '{command_str}': {e}")
                 elif command_str in ["LEFT", "RIGHT", "BACKWARD"]:
                     # Para estos comandos, usar un valor por defecto
                     pwm_val = 150  # Valor por defecto
@@ -933,15 +991,31 @@ class MotorControlGUI:
         
         # Manejar comandos de SPEED variable para avanzar de forma SEGURA
         if command == "FORWARD+":
-            # Incremento seguro de 10 SPEED por vez
-            self.forward_speed = min(255, self.forward_speed + 10)  
+            # Incremento seguro de 2 SPEED por vez
+            self.forward_speed = min(255, self.forward_speed + 2)  # Incremento de 2
             self.forward_speed_label.config(text=f"SPEED Avance: {self.forward_speed}")
             command = "FORWARD"  # Enviar FORWARD al Arduino
         elif command == "FORWARD-":
-            # Decremento seguro de 10 SPEED por vez (mínimo 0 para permitir parada completa)
-            self.forward_speed = max(0, self.forward_speed - 10)  
+            # Decremento seguro de 2 SPEED por vez (mínimo 0 para permitir parada completa)
+            self.forward_speed = max(0, self.forward_speed - 2)  # Decremento de 2
             self.forward_speed_label.config(text=f"SPEED Avance: {self.forward_speed}")
             command = "FORWARD"  # Enviar FORWARD al Arduino
+        
+        # Manejar comandos de SPEED variable para retroceder de forma SEGURA
+        elif command == "BACKWARD+":
+            # Incremento seguro de 2 SPEED por vez
+            old_speed = self.backward_speed
+            self.backward_speed = min(255, self.backward_speed + 2)  # Incremento de 2
+            self.backward_speed_label.config(text=f"SPEED Retroceso: {self.backward_speed}")
+            print(f"[DEBUG] BACKWARD+: {old_speed} -> {self.backward_speed}")
+            command = "BACKWARD"  # Enviar BACKWARD al Arduino
+        elif command == "BACKWARD-":
+            # Decremento seguro de 2 SPEED por vez (mínimo 0 para permitir parada completa)
+            old_speed = self.backward_speed
+            self.backward_speed = max(0, self.backward_speed - 2)  # Decremento de 2
+            self.backward_speed_label.config(text=f"SPEED Retroceso: {self.backward_speed}")
+            print(f"[DEBUG] BACKWARD-: {old_speed} -> {self.backward_speed}")
+            command = "BACKWARD"  # Enviar BACKWARD al Arduino
         
         if self.operation_mode.get() == "Online" and self.is_connected:
             # Solo actualizar tabla de estados en modo Online
@@ -950,11 +1024,11 @@ class MotorControlGUI:
             try:
                 # LÓGICA ROBOT DIFERENCIAL: Para giros, detener una rueda y mover la otra
                 if command == "LEFT":
-                    # Giro izquierda: rueda izquierda para, rueda derecha avanza
-                    self.execute_differential_turn("LEFT", speed)
+                    # Giro izquierda: rueda izquierda para, rueda derecha avanza a PWM 14
+                    self.execute_differential_turn("LEFT", 14)
                 elif command == "RIGHT":
-                    # Giro derecha: rueda derecha para, rueda izquierda avanza  
-                    self.execute_differential_turn("RIGHT", speed)
+                    # Giro derecha: rueda derecha para, rueda izquierda avanza a PWM 14  
+                    self.execute_differential_turn("RIGHT", 14)
                 elif command == "FORWARD":
                     # Avance: ambas ruedas a la misma velocidad
                     self.current_pwm_lh = self.forward_speed
@@ -962,40 +1036,40 @@ class MotorControlGUI:
                     full_command = f"{command},{self.forward_speed}\n"
                     self.send_to_arduino(full_command.encode('utf-8'))
                     
-                    # Actualizar SPEED en interfaz (compatibilidad + nuevas variables)
-                    self.pin_states['pwm_lh'].set(str(self.forward_speed))  # Compatibilidad
-                    self.pin_states['pwm_rh'].set(str(self.forward_speed))  # Compatibilidad
-                    self.pin_states['speed_lh'].set(str(self.forward_speed))  # Nueva variable
-                    self.pin_states['speed_rh'].set(str(self.forward_speed))  # Nueva variable
+                    # Actualizar SPEED en interfaz
+                    self.pin_states['pwm_lh'].set(str(self.forward_speed))
+                    self.pin_states['pwm_rh'].set(str(self.forward_speed))
                     print(f"[ROBOT DIFERENCIAL] FORWARD: SPEED LH={self.forward_speed}, RH={self.forward_speed}")
                     
                 elif command == "BACKWARD":
                     # Retroceso: ambas ruedas hacia atrás a la misma velocidad
-                    self.current_pwm_lh = speed
-                    self.current_pwm_rh = speed
-                    full_command = f"{command},{speed}\n"
+                    self.current_pwm_lh = self.backward_speed
+                    self.current_pwm_rh = self.backward_speed
+                    full_command = f"{command},{self.backward_speed}\n"
+                    print(f"[DEBUG] Enviando BACKWARD command: {full_command.strip()}")
                     self.send_to_arduino(full_command.encode('utf-8'))
                     
-                    # Actualizar SPEED en interfaz (compatibilidad + nuevas variables)
-                    self.pin_states['pwm_lh'].set(str(speed))  # Compatibilidad
-                    self.pin_states['pwm_rh'].set(str(speed))  # Compatibilidad
-                    self.pin_states['speed_lh'].set(str(speed))  # Nueva variable
-                    self.pin_states['speed_rh'].set(str(speed))  # Nueva variable
-                    print(f"[ROBOT DIFERENCIAL] BACKWARD: SPEED LH={speed}, RH={speed}")
+                    # Actualizar PWM en interfaz
+                    self.pin_states['pwm_lh'].set(str(self.backward_speed))
+                    self.pin_states['pwm_rh'].set(str(self.backward_speed))
+                    print(f"[ROBOT DIFERENCIAL] BACKWARD: PWM LH={self.backward_speed}, RH={self.backward_speed}")
                     
                 elif command == "STOP":
-                    # Parada completa: ambas ruedas a 0
+                    # Parada completa: ambas ruedas a 0 y resetear velocidades
                     self.current_pwm_lh = 0
                     self.current_pwm_rh = 0
+                    self.forward_speed = 2  # Resetear velocidad de avance a valor inicial
+                    self.backward_speed = 2  # Resetear velocidad de retroceso a valor inicial
                     full_command = f"{command}\n"
                     self.send_to_arduino(full_command.encode('utf-8'))
                     
-                    # Actualizar SPEED en interfaz (compatibilidad + nuevas variables)
-                    self.pin_states['pwm_lh'].set("0")  # Compatibilidad
-                    self.pin_states['pwm_rh'].set("0")  # Compatibilidad
-                    self.pin_states['speed_lh'].set("0")  # Nueva variable
-                    self.pin_states['speed_rh'].set("0")  # Nueva variable
-                    print(f"[ROBOT DIFERENCIAL] STOP: SPEED LH=0, RH=0")
+                    # Actualizar PWM en interfaz
+                    self.pin_states['pwm_lh'].set("0")
+                    self.pin_states['pwm_rh'].set("0")
+                    # Actualizar labels de velocidad
+                    self.forward_speed_label.config(text=f"SPEED Avance: {self.forward_speed}")
+                    self.backward_speed_label.config(text=f"SPEED Retroceso: {self.backward_speed}")
+                    print(f"[ROBOT DIFERENCIAL] STOP: PWM LH=0, RH=0, SPEEDS reset a 2")
                     
                 else:
                     # Otros comandos se envían directamente
@@ -1014,52 +1088,48 @@ class MotorControlGUI:
         """
         try:
             if direction == "LEFT":
-                # Giro izquierda: detener rueda izquierda, mover rueda derecha
-                print(f"[ROBOT DIFERENCIAL] Iniciando giro LEFT con velocidad {speed}")
+                # Giro izquierda: detener rueda izquierda, mover rueda derecha a PWM 14
+                print(f"[ROBOT DIFERENCIAL] Iniciando giro LEFT con PWM 14")
                 
                 # Primero decelerar si hay movimiento previo
                 if self.current_pwm_lh > 0 or self.current_pwm_rh > 0:
                     self.send_to_arduino("STOP\n".encode('utf-8'))
                     print("[ROBOT DIFERENCIAL] Decelerando antes del giro...")
                 
-                # Configurar PWM para giro izquierdo
+                # Configurar PWM para giro izquierdo: LH=0, RH=14
                 self.current_pwm_lh = 0      # Rueda izquierda parada
-                self.current_pwm_rh = speed  # Rueda derecha en movimiento
+                self.current_pwm_rh = 14     # Rueda derecha a PWM 14
                 
                 # Enviar comando al Arduino
-                full_command = f"LEFT,{speed}\n"
+                full_command = f"LEFT,14\n"
                 self.send_to_arduino(full_command.encode('utf-8'))
                 
-                # Actualizar SPEED en interfaz (compatibilidad + nuevas variables)
-                self.pin_states['pwm_lh'].set("0")  # Compatibilidad
-                self.pin_states['pwm_rh'].set(str(speed))  # Compatibilidad
-                self.pin_states['speed_lh'].set("0")  # Nueva variable
-                self.pin_states['speed_rh'].set(str(speed))  # Nueva variable
-                print(f"[ROBOT DIFERENCIAL] GIRO LEFT: SPEED LH=0, RH={speed}")
+                # Actualizar PWM en interfaz
+                self.pin_states['pwm_lh'].set("0")
+                self.pin_states['pwm_rh'].set("14")
+                print(f"[ROBOT DIFERENCIAL] GIRO LEFT: PWM LH=0, RH=14")
                 
             elif direction == "RIGHT":
-                # Giro derecha: detener rueda derecha, mover rueda izquierda
-                print(f"[ROBOT DIFERENCIAL] Iniciando giro RIGHT con velocidad {speed}")
+                # Giro derecha: detener rueda derecha, mover rueda izquierda a PWM 14
+                print(f"[ROBOT DIFERENCIAL] Iniciando giro RIGHT con PWM 14")
                 
                 # Primero decelerar si hay movimiento previo
                 if self.current_pwm_lh > 0 or self.current_pwm_rh > 0:
                     self.send_to_arduino("STOP\n".encode('utf-8'))
                     print("[ROBOT DIFERENCIAL] Decelerando antes del giro...")
                 
-                # Configurar PWM para giro derecho
-                self.current_pwm_lh = speed  # Rueda izquierda en movimiento
+                # Configurar PWM para giro derecho: LH=14, RH=0
+                self.current_pwm_lh = 14     # Rueda izquierda a PWM 14
                 self.current_pwm_rh = 0      # Rueda derecha parada
                 
                 # Enviar comando al Arduino
-                full_command = f"RIGHT,{speed}\n"
+                full_command = f"RIGHT,14\n"
                 self.send_to_arduino(full_command.encode('utf-8'))
                 
-                # Actualizar SPEED en interfaz (compatibilidad + nuevas variables)
-                self.pin_states['pwm_lh'].set(str(speed))  # Compatibilidad
-                self.pin_states['pwm_rh'].set("0")  # Compatibilidad
-                self.pin_states['speed_lh'].set(str(speed))  # Nueva variable
-                self.pin_states['speed_rh'].set("0")  # Nueva variable
-                print(f"[ROBOT DIFERENCIAL] GIRO RIGHT: SPEED LH={speed}, RH=0")
+                # Actualizar PWM en interfaz
+                self.pin_states['pwm_lh'].set("14")
+                self.pin_states['pwm_rh'].set("0")
+                print(f"[ROBOT DIFERENCIAL] GIRO RIGHT: PWM LH=14, RH=0")
                 
             # Marcar estado de giro
             self.is_turning = True
@@ -1135,10 +1205,8 @@ class MotorControlGUI:
                 self.current_pwm_rh = pwm
                 full_command = f"{command},{pwm}\n"
                 self.send_to_arduino(full_command.encode('utf-8'))
-                self.pin_states['pwm_lh'].set(str(pwm))  # Compatibilidad
-                self.pin_states['pwm_rh'].set(str(pwm))  # Compatibilidad
-                self.pin_states['speed_lh'].set(str(pwm))  # Nueva variable
-                self.pin_states['speed_rh'].set(str(pwm))  # Nueva variable
+                self.pin_states['pwm_lh'].set(str(pwm))
+                self.pin_states['pwm_rh'].set(str(pwm))
                 print(f"[BUFFER DIRECT] FORWARD: SPEED LH={pwm}, RH={pwm}")
             elif command == "BACKWARD":
                 if speed is None:
@@ -1147,21 +1215,17 @@ class MotorControlGUI:
                 self.current_pwm_rh = speed
                 full_command = f"{command},{speed}\n"
                 self.send_to_arduino(full_command.encode('utf-8'))
-                self.pin_states['pwm_lh'].set(str(speed))  # Compatibilidad
-                self.pin_states['pwm_rh'].set(str(speed))  # Compatibilidad
-                self.pin_states['speed_lh'].set(str(speed))  # Nueva variable
-                self.pin_states['speed_rh'].set(str(speed))  # Nueva variable
-                print(f"[BUFFER DIRECT] BACKWARD: SPEED LH={speed}, RH={speed}")
+                self.pin_states['pwm_lh'].set(str(speed))
+                self.pin_states['pwm_rh'].set(str(speed))
+                print(f"[BUFFER DIRECT] BACKWARD: PWM LH={speed}, RH={speed}")
             elif command == "STOP":
                 self.current_pwm_lh = 0
                 self.current_pwm_rh = 0
                 full_command = f"{command}\n"
                 self.send_to_arduino(full_command.encode('utf-8'))
-                self.pin_states['pwm_lh'].set("0")  # Compatibilidad
-                self.pin_states['pwm_rh'].set("0")  # Compatibilidad
-                self.pin_states['speed_lh'].set("0")  # Nueva variable
-                self.pin_states['speed_rh'].set("0")  # Nueva variable
-                print(f"[BUFFER DIRECT] STOP: SPEED LH=0, RH=0")
+                self.pin_states['pwm_lh'].set("0")
+                self.pin_states['pwm_rh'].set("0")
+                print(f"[BUFFER DIRECT] STOP: PWM LH=0, RH=0")
         except Exception as e:
             print(f"[ERROR] execute_direct_command: {e}")
     
@@ -1226,11 +1290,9 @@ class MotorControlGUI:
                                     # Extraer PWM: "RECIBIDO:FORWARD,60" -> "60"
                                     pwm_str = line.split("RECIBIDO:FORWARD,")[1]
                                     pwm_val = int(pwm_str.strip())
-                                    self.pin_states['pwm_lh'].set(str(pwm_val))  # Compatibilidad
-                                    self.pin_states['pwm_rh'].set(str(pwm_val))  # Compatibilidad
-                                    self.pin_states['speed_lh'].set(str(pwm_val))  # Nueva variable
-                                    self.pin_states['speed_rh'].set(str(pwm_val))  # Nueva variable
-                                    print(f"[SPEED CONFIRMADO] FORWARD: LH={pwm_val}, RH={pwm_val}")
+                                    self.pin_states['pwm_lh'].set(str(pwm_val))
+                                    self.pin_states['pwm_rh'].set(str(pwm_val))
+                                    print(f"[PWM CONFIRMADO] FORWARD: LH={pwm_val}, RH={pwm_val}")
                                 except (IndexError, ValueError):
                                     pass  # Ignorar errores de parsing
                             elif "RECIBIDO:LEFT," in line:
@@ -1239,11 +1301,9 @@ class MotorControlGUI:
                                     speed_str = line.split("RECIBIDO:LEFT,")[1]
                                     speed_val = int(speed_str.strip())
                                     # Robot diferencial: LEFT = rueda izquierda para, derecha en movimiento
-                                    self.pin_states['pwm_lh'].set("0")  # Compatibilidad
-                                    self.pin_states['pwm_rh'].set(str(speed_val))  # Compatibilidad
-                                    self.pin_states['speed_lh'].set("0")  # Nueva variable
-                                    self.pin_states['speed_rh'].set(str(speed_val))  # Nueva variable
-                                    print(f"[SPEED CONFIRMADO] LEFT: LH=0, RH={speed_val}")
+                                    self.pin_states['pwm_lh'].set("0")
+                                    self.pin_states['pwm_rh'].set(str(speed_val))
+                                    print(f"[PWM CONFIRMADO] LEFT: LH=0, RH={speed_val}")
                                 except (IndexError, ValueError):
                                     pass
                             elif "RECIBIDO:RIGHT," in line:
@@ -1252,11 +1312,9 @@ class MotorControlGUI:
                                     speed_str = line.split("RECIBIDO:RIGHT,")[1]
                                     speed_val = int(speed_str.strip())
                                     # Robot diferencial: RIGHT = rueda derecha para, izquierda en movimiento
-                                    self.pin_states['pwm_lh'].set(str(speed_val))  # Compatibilidad
-                                    self.pin_states['pwm_rh'].set("0")  # Compatibilidad
-                                    self.pin_states['speed_lh'].set(str(speed_val))  # Nueva variable
-                                    self.pin_states['speed_rh'].set("0")  # Nueva variable
-                                    print(f"[SPEED CONFIRMADO] RIGHT: LH={speed_val}, RH=0")
+                                    self.pin_states['pwm_lh'].set(str(speed_val))
+                                    self.pin_states['pwm_rh'].set("0")
+                                    print(f"[PWM CONFIRMADO] RIGHT: LH={speed_val}, RH=0")
                                 except (IndexError, ValueError):
                                     pass
                             elif "RECIBIDO:BACKWARD," in line:
@@ -1264,19 +1322,15 @@ class MotorControlGUI:
                                     # Extraer velocidad: "RECIBIDO:BACKWARD,100" -> "100"
                                     speed_str = line.split("RECIBIDO:BACKWARD,")[1]
                                     speed_val = int(speed_str.strip())
-                                    self.pin_states['pwm_lh'].set(str(speed_val))  # Compatibilidad
-                                    self.pin_states['pwm_rh'].set(str(speed_val))  # Compatibilidad
-                                    self.pin_states['speed_lh'].set(str(speed_val))  # Nueva variable
-                                    self.pin_states['speed_rh'].set(str(speed_val))  # Nueva variable
-                                    print(f"[SPEED CONFIRMADO] BACKWARD: LH={speed_val}, RH={speed_val}")
+                                    self.pin_states['pwm_lh'].set(str(speed_val))
+                                    self.pin_states['pwm_rh'].set(str(speed_val))
+                                    print(f"[PWM CONFIRMADO] BACKWARD: LH={speed_val}, RH={speed_val}")
                                 except (IndexError, ValueError):
                                     pass
                             elif "RECIBIDO:STOP" in line:
-                                self.pin_states['pwm_lh'].set("0")  # Compatibilidad
-                                self.pin_states['pwm_rh'].set("0")  # Compatibilidad
-                                self.pin_states['speed_lh'].set("0")  # Nueva variable
-                                self.pin_states['speed_rh'].set("0")  # Nueva variable
-                                print(f"[SPEED CONFIRMADO] STOP: LH=0, RH=0")
+                                self.pin_states['pwm_lh'].set("0")
+                                self.pin_states['pwm_rh'].set("0")
+                                print(f"[PWM CONFIRMADO] STOP: LH=0, RH=0")
                     
                     # Procesar datos de telemetría
                     if line.startswith("DATA,") or (',' in line and len(line.split(',')) >= 4):
@@ -1389,8 +1443,8 @@ class MotorControlGUI:
                                 
                                 # Actualizar datos para gráficos
                                 with self.data_lock:
-                                    self.speed_lh_data.append(pwm_lh_val)  # Cambiado pwm_lh_data → speed_lh_data
-                                    self.speed_rh_data.append(pwm_rh_val)  # Cambiado pwm_rh_data → speed_rh_data
+                                    self.pwm_lh_data.append(pwm_lh_val)
+                                    self.pwm_rh_data.append(pwm_rh_val)
                                     self.rpm_lh_data.append(rpm_lh_val)
                                     self.rpm_rh_data.append(rpm_rh_val)
                                     self.kmh_lh_data.append(kmh_lh_val)
@@ -1409,7 +1463,7 @@ class MotorControlGUI:
                                     
                                     # Mantener solo los últimos 100 puntos
                                     max_points = 100
-                                    for data_list in [self.speed_lh_data, self.speed_rh_data, self.rpm_lh_data, 
+                                    for data_list in [self.pwm_lh_data, self.pwm_rh_data, self.rpm_lh_data, 
                                                     self.rpm_rh_data, self.kmh_lh_data, self.kmh_rh_data,
                                                     self.pulses_lh_data, self.pulses_rh_data, 
                                                     self.pid_enabled_data, self.target_lh_data, self.target_rh_data,
@@ -1443,8 +1497,8 @@ class MotorControlGUI:
                                 
                                 # Actualizar datos para gráficos
                                 with self.data_lock:
-                                    self.speed_lh_data.append(pwm_lh_val)  # Cambiado pwm_lh_data → speed_lh_data
-                                    self.speed_rh_data.append(pwm_rh_val)  # Cambiado pwm_rh_data → speed_rh_data
+                                    self.pwm_lh_data.append(pwm_lh_val)
+                                    self.pwm_rh_data.append(pwm_rh_val)
                                     self.rpm_lh_data.append(rpm_lh_val)
                                     self.rpm_rh_data.append(rpm_rh_val)
                                     self.kmh_lh_data.append(kmh_lh_val)
@@ -1455,7 +1509,7 @@ class MotorControlGUI:
                                     
                                     # Mantener solo los últimos 100 puntos
                                     max_points = 100
-                                    for data_list in [self.speed_lh_data, self.speed_rh_data, self.rpm_lh_data, 
+                                    for data_list in [self.pwm_lh_data, self.pwm_rh_data, self.rpm_lh_data, 
                                                     self.rpm_rh_data, self.kmh_lh_data, self.kmh_rh_data,
                                                     self.pulses_lh_data, self.pulses_rh_data, self.time_data]:
                                         if len(data_list) > max_points:
@@ -1488,7 +1542,7 @@ class MotorControlGUI:
                                 self.pin_states['pwm_rh'].set(pwm_rh)
                                 
                                 # DEBUG: Verificar actualización
-                                print(f"[DEBUG] SPEED LH: {pwm_lh}, RH: {pwm_rh}")
+                                print(f"[DEBUG] PWM LH: {pwm_lh}, RH: {pwm_rh}")
                                 
                                 # Calcular velocidad estimada (consistente)
                                 circumference_m = (self.wheel_diameter_cm / 100.0) * math.pi
@@ -1697,9 +1751,13 @@ class MotorControlGUI:
         self.send_robot_command(command)
         
     def analog_stop(self):
-        """Parar motores en modo analógico"""
+        """Parar motores en modo analógico y resetear velocidades"""
         self.analog_lh_slider.set(0)
         self.analog_rh_slider.set(0)
+        self.forward_speed = 2  # Resetear velocidad de avance a valor inicial
+        self.backward_speed = 2  # Resetear velocidad de retroceso a valor inicial
+        self.forward_speed_label.config(text=f"SPEED Avance: {self.forward_speed}")
+        self.backward_speed_label.config(text=f"SPEED Retroceso: {self.backward_speed}")
         self.update_analog_speed()
         
     def analog_sync(self):
@@ -2168,8 +2226,6 @@ class MotorControlGUI:
         self.send_robot_command("RESET_SAFETY")
 
     def on_closing(self):
-        print("[CLEANUP] Iniciando proceso de cierre limpio...")
-        
         # Limpiar todo al cerrar
         self.keys_pressed.clear()
         self.clear_command_buffer()
@@ -2178,47 +2234,11 @@ class MotorControlGUI:
         if hasattr(self, 'keyboard_repeat_timer') and self.keyboard_repeat_timer:
             self.root.after_cancel(self.keyboard_repeat_timer)
             
-        # Parar el robot y desconectar
         if self.is_connected:
-            try:
-                self.send_robot_command("STOP")
-                time.sleep(0.2)
-                print("[CLEANUP] Robot detenido")
-            except:
-                pass
+            self.send_robot_command("STOP")
+            time.sleep(0.1)
             self.disconnect()
-        
-        # Cerrar puerto serie si está abierto
-        if hasattr(self, 'serial_port') and self.serial_port and self.serial_port.is_open:
-            try:
-                self.serial_port.close()
-                print("[CLEANUP] Puerto serie cerrado")
-            except:
-                pass
-        
-        # Terminar thread de lectura si está activo
-        if hasattr(self, 'reading_thread') and self.reading_thread and self.reading_thread.is_alive():
-            try:
-                # Dar tiempo para que termine el thread
-                self.reading_thread.join(timeout=1.0)
-                print("[CLEANUP] Thread de lectura terminado")
-            except:
-                pass
-        
-        # Cancelar cualquier timer pendiente
-        if hasattr(self, 'buffer_timer') and self.buffer_timer:
-            try:
-                self.root.after_cancel(self.buffer_timer)
-                print("[CLEANUP] Timer de buffer cancelado")
-            except:
-                pass
-        
-        print("[CLEANUP] Proceso de cierre completado")
         self.root.destroy()
-        
-        # Forzar salida limpia del programa
-        import sys
-        sys.exit(0)
 
 if __name__ == "__main__":
     root = tk.Tk()
