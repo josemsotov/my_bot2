@@ -26,10 +26,10 @@ class MotorControlGUI:
         self.wheel_diameter_cm = 22.0
         
         # --- Variable para controlar SPEED de avance ---
-        self.forward_speed = 2  # SPEED inicial - empieza en 2 (incrementos de 2)
+        self.forward_speed = 0  # SPEED inicial - empieza en 0 (incrementos de 0.05)
         
         # --- Variable para controlar SPEED de retroceso ---
-        self.backward_speed = 2  # SPEED inicial - empieza en 2 (incrementos de 2)
+        self.backward_speed = 0  # SPEED inicial - empieza en 0 (incrementos de 0.05)
 
         # --- Buffer de comandos para ejecución secuencial ---
         self.command_buffer = deque()
@@ -51,6 +51,8 @@ class MotorControlGUI:
         self.speed_rh_rpm_data = deque(maxlen=self.max_data_points)
         
         # --- Nuevos datos de Tacómetros y PID ---
+        self.pwm_lh_data = deque(maxlen=self.max_data_points)
+        self.pwm_rh_data = deque(maxlen=self.max_data_points)
         self.rpm_lh_data = deque(maxlen=self.max_data_points)
         self.rpm_rh_data = deque(maxlen=self.max_data_points)
         self.kmh_lh_data = deque(maxlen=self.max_data_points)
@@ -206,8 +208,8 @@ class MotorControlGUI:
         self.port_combobox.grid(row=1, column=0, sticky="ew", padx=(0, 5))
 
         ttk.Label(frame, text="Velocidad:").grid(row=0, column=1, sticky="w", padx=5)
-        self.baud_rate_combobox = ttk.Combobox(frame, values=['9600', '38400', '57600', '115200'], state="readonly")
-        self.baud_rate_combobox.set('115200')  # USB Serial típicamente a 115200
+        self.baud_rate_combobox = ttk.Combobox(frame, values=['9600', '38400', '57600', '115200', '230400', '500000'], state="readonly")
+        self.baud_rate_combobox.set('38400')  # Por defecto 38400 baudios
         self.baud_rate_combobox.grid(row=1, column=1, sticky="ew", padx=5)
 
         self.refresh_button = ttk.Button(frame, text="Refrescar", command=self.refresh_ports)
@@ -222,6 +224,14 @@ class MotorControlGUI:
         # Botón de test COM6
         self.test_com6_button = ttk.Button(frame, text="Test COM6", command=self.test_com6_connection)
         self.test_com6_button.grid(row=3, column=2, sticky="ew", pady=(2, 0))
+        
+        # Botón de conexión Bluetooth optimizada
+        self.bt_connect_button = ttk.Button(frame, text="🔵 BT Connect", command=self.bluetooth_connection)
+        self.bt_connect_button.grid(row=4, column=2, sticky="ew", pady=(2, 0))
+        
+        # Botón de Emergency Stop para recuperar control
+        self.emergency_button = ttk.Button(frame, text="🚨 Emergency", command=self.emergency_disconnect)
+        self.emergency_button.grid(row=5, column=2, sticky="ew", pady=(2, 0))
         
         # Botón de diagnóstico USB
         self.diagnose_button = ttk.Button(frame, text="🔍 Diagnóstico USB", command=self.diagnose_usb_connection)
@@ -735,52 +745,60 @@ class MotorControlGUI:
             self.connection_status.set(f"Estado: Conectando a {port} @ {baud_rate}...")
             self.root.update_idletasks()
 
-            # Conexión más robusta con timeout reducido
-            self.serial_port = serial.Serial(port, int(baud_rate), timeout=3)
+            # Conexión más robusta con timeout CORTO para evitar trancones
+            self.serial_port = serial.Serial(port, int(baud_rate), timeout=2, write_timeout=2)
             
             # Limpiar buffers
             self.serial_port.flushInput()
             self.serial_port.flushOutput()
-            time.sleep(0.5)  # Dar tiempo al Arduino para inicializarse
+            time.sleep(0.3)  # Tiempo reducido
             
-            # Intentar comunicación con PING
+            # Intentar comunicación con PING usando timeouts agresivos
             success = False
             print(f"[CONEXIÓN] Intentando conectar a {port}...")
             
-            for attempt in range(3):
-                print(f"[CONEXIÓN] Intento {attempt + 1}/3...")
-                self.connection_status.set(f"Estado: Intento {attempt + 1}/3 en {port}...")
+            for attempt in range(2):  # Solo 2 intentos para evitar trancones
+                print(f"[CONEXIÓN] Intento {attempt + 1}/2...")
+                self.connection_status.set(f"Estado: Intento {attempt + 1}/2 en {port}...")
                 self.root.update_idletasks()
                 
-                # Enviar PING
-                self.serial_port.write(b"PING\n")
-                time.sleep(0.3)
+                try:
+                    # Enviar PING con manejo de errores
+                    self.serial_port.write(b"PING\n")
+                    self.serial_port.flush()
+                    time.sleep(0.2)  # Tiempo muy reducido
+                    
+                    # Leer respuesta con timeout estricto
+                    response_timeout = time.time() + 1.5  # 1.5 segundos máximo
+                    while time.time() < response_timeout:
+                        if self.serial_port.in_waiting > 0:
+                            try:
+                                response = self.serial_port.readline().decode('utf-8', errors='ignore').strip()
+                                print(f"[CONEXIÓN] Respuesta: '{response}'")
+                                
+                                if response == "READY":
+                                    print(f"[CONEXIÓN] ✅ READY recibido!")
+                                    success = True
+                                    break
+                                elif response.startswith("DATA,"):
+                                    print(f"[CONEXIÓN] ✅ Arduino enviando datos - conexión exitosa")
+                                    success = True
+                                    break
+                                elif response and len(response) > 0:
+                                    print(f"[CONEXIÓN] Respuesta válida recibida: {response}")
+                                    # Cualquier respuesta válida indica que Arduino está funcionando
+                                    success = True
+                                    break
+                            except Exception as read_error:
+                                print(f"[CONEXIÓN] Error de lectura: {read_error}")
+                        time.sleep(0.1)
+                    
+                except Exception as write_error:
+                    print(f"[CONEXIÓN] Error de escritura: {write_error}")
+                    self.connection_status.set(f"Estado: Error en intento {attempt + 1}")
+                    self.root.update_idletasks()
                 
-                # Leer respuesta con múltiples intentos
-                for read_attempt in range(8):  # Aumentado a 8 intentos
-                    if self.serial_port.in_waiting > 0:
-                        try:
-                            response = self.serial_port.readline().decode('utf-8', errors='ignore').strip()
-                            print(f"[CONEXIÓN] Respuesta: '{response}'")
-                            
-                            if response == "READY":
-                                print(f"[CONEXIÓN] ✅ READY recibido!")
-                                success = True
-                                break
-                            elif response.startswith("DATA,"):
-                                print(f"[CONEXIÓN] ✅ Arduino enviando datos - conexión exitosa")
-                                success = True
-                                break
-                            elif response and len(response) > 0:
-                                print(f"[CONEXIÓN] Respuesta válida recibida: {response}")
-                                # Cualquier respuesta válida indica que Arduino está funcionando
-                                success = True
-                                break
-                        except UnicodeDecodeError:
-                            print(f"[CONEXIÓN] Error de decodificación, continuando...")
-                            continue
-                    time.sleep(0.2)
-                
+                # Verificar si ya tenemos éxito antes de continuar
                 if success:
                     break
                     
@@ -819,13 +837,14 @@ class MotorControlGUI:
                 self.serial_port.close()
 
     def test_com6_connection(self):
-        """Test específico para COM6 con diagnóstico detallado"""
+        """Test específico para COM6 con diagnóstico detallado y timeouts agresivos"""
         port = "COM6"
-        baud_rate = "9600"
+        baud_rate = "38400"  # Configurado a 38400 baudios por defecto
         
-        self.connection_status.set(f"Estado: Probando {port}...")
+        self.connection_status.set(f"Estado: Probando {port} @ {baud_rate}...")
         self.root.update_idletasks()
         
+        test_serial = None
         try:
             # Test 1: Verificar si el puerto existe
             available_ports = [port.device for port in serial.tools.list_ports.comports()]
@@ -836,48 +855,59 @@ class MotorControlGUI:
             self.connection_status.set(f"Estado: {port} encontrado, intentando conectar...")
             self.root.update_idletasks()
             
-            # Test 2: Abrir puerto con timeout extendido
-            test_serial = serial.Serial(port, int(baud_rate), timeout=15)
+            # Test 2: Abrir puerto con timeout CORTO para evitar trancones
+            test_serial = serial.Serial(port, int(baud_rate), timeout=2, write_timeout=2)
             
             self.connection_status.set(f"Estado: {port} abierto, probando comunicación...")
             self.root.update_idletasks()
             
-            # Test 3: Limpiar buffers y enviar PING
+            # Test 3: Limpiar buffers y enviar PING con timeout corto
             test_serial.flushInput()
             test_serial.flushOutput()
-            time.sleep(1)  # Dar tiempo al Arduino
+            time.sleep(0.5)  # Tiempo reducido
             
-            # Test 4: Multiple PING attempts
+            # Test 4: PING rápido con timeout agresivo
+            # Test 4: PING rápido con timeout agresivo
             success = False
-            for attempt in range(5):  # 5 intentos
+            for attempt in range(3):  # Solo 3 intentos para evitar trancones
                 self.connection_status.set(f"Estado: PING #{attempt+1} a {port}...")
                 self.root.update_idletasks()
                 
-                test_serial.write(b"PING\n")
-                time.sleep(0.5)  # Tiempo extra para respuesta
-                
-                # Leer respuesta
-                for _ in range(10):  # Intentar leer 10 líneas
-                    if test_serial.in_waiting > 0:
-                        response = test_serial.readline().decode('utf-8', errors='ignore').strip()
-                        self.connection_status.set(f"Estado: Respuesta: '{response}'")
-                        self.root.update_idletasks()
-                        
-                        if response == "READY":
-                            success = True
-                            break
-                        elif response.startswith("DATA,"):
-                            self.connection_status.set(f"Estado: Arduino enviando datos (sin PING response)")
-                            success = True  # Arduino funciona aunque no responda PING
-                            break
-                    time.sleep(0.2)
-                
-                if success:
-                    break
+                try:
+                    test_serial.write(b"PING\n")
+                    test_serial.flush()  # Forzar envío
+                    time.sleep(0.2)  # Tiempo muy corto
                     
-                time.sleep(1)  # Pausa entre intentos
+                    # Leer respuesta con timeout corto
+                    start_time = time.time()
+                    response_found = False
+                    
+                    while (time.time() - start_time) < 1.0:  # Máximo 1 segundo
+                        if test_serial.in_waiting > 0:
+                            try:
+                                response = test_serial.readline().decode('utf-8', errors='ignore').strip()
+                                self.connection_status.set(f"Estado: Respuesta: '{response}'")
+                                self.root.update_idletasks()
+                                
+                                if response == "READY" or response.startswith("DATA,") or response == "ROBOT_INICIADO":
+                                    success = True
+                                    response_found = True
+                                    break
+                            except:
+                                pass  # Ignorar errores de lectura
+                        time.sleep(0.1)
+                    
+                    if response_found:
+                        break
+                        
+                except Exception as e:
+                    self.connection_status.set(f"Estado: Error en intento #{attempt+1}: {str(e)}")
+                    self.root.update_idletasks()
+                
+                time.sleep(0.5)  # Pausa corta entre intentos
             
-            test_serial.close()
+            if test_serial:
+                test_serial.close()
             
             if success:
                 self.connection_status.set(f"✅ {port} funciona! Puede usar 'Conectar' o 'Conectar Directo'")
@@ -896,6 +926,130 @@ class MotorControlGUI:
                 self.connection_status.set(f"❌ Error {port}: {error_msg}")
         except Exception as e:
             self.connection_status.set(f"❌ Error inesperado: {str(e)}")
+
+    def bluetooth_connection(self):
+        """Conexión optimizada para Bluetooth con manejo anti-trancones"""
+        ports_bt = ["COM6", "COM8", "COM13", "COM19", "COM9", "COM4"]  # Prioridad a incoming
+        baud_rate = "38400"
+        
+        self.connection_status.set("Estado: Buscando puertos Bluetooth...")
+        self.root.update_idletasks()
+        
+        for port in ports_bt:
+            # Verificar si el puerto existe
+            available_ports = [p.device for p in serial.tools.list_ports.comports()]
+            if port not in available_ports:
+                continue
+                
+            self.connection_status.set(f"Estado: Probando Bluetooth {port}...")
+            self.root.update_idletasks()
+            
+            test_conn = None
+            try:
+                # Usar threading.Timer para timeout en Windows
+                import threading
+                
+                timeout_occurred = [False]
+                
+                def timeout_function():
+                    timeout_occurred[0] = True
+                    if test_conn:
+                        try:
+                            test_conn.close()
+                        except:
+                            pass
+                
+                # Timer de 2 segundos
+                timer = threading.Timer(2.0, timeout_function)
+                timer.start()
+                
+                try:
+                    # Conexión con timeouts muy cortos
+                    test_conn = serial.Serial(port, int(baud_rate), timeout=0.5, write_timeout=0.5)
+                    
+                    if not timeout_occurred[0]:
+                        # Test rápido sin PING
+                        test_conn.flushInput()
+                        test_conn.flushOutput()
+                        
+                        # Cerrar conexión de prueba inmediatamente
+                        test_conn.close()
+                        test_conn = None
+                        
+                        # Cancelar timeout
+                        timer.cancel()
+                        
+                        if not timeout_occurred[0]:
+                            # Si llegamos aquí, el puerto funciona
+                            self.connection_status.set(f"✅ Bluetooth {port} disponible - Conectando...")
+                            self.root.update_idletasks()
+                            
+                            # Establecer conexión real usando la interfaz normal
+                            self.port_combobox.set(port)
+                            self.baud_rate_combobox.set(baud_rate)
+                            
+                            # Usar conexión directa para evitar más problemas
+                            self.force_connection()
+                            return
+                    
+                except Exception as conn_error:
+                    timer.cancel()
+                    if timeout_occurred[0]:
+                        self.connection_status.set(f"⏰ Timeout en {port}")
+                    else:
+                        self.connection_status.set(f"❌ {port}: {str(conn_error)[:30]}...")
+                    
+            except Exception as e:
+                self.connection_status.set(f"❌ Error con {port}: {str(e)[:30]}...")
+                
+            finally:
+                # Asegurar que la conexión se cierre
+                if test_conn:
+                    try:
+                        test_conn.close()
+                    except:
+                        pass
+                        
+            self.root.update_idletasks()
+            time.sleep(0.3)  # Pausa entre intentos
+                
+        self.connection_status.set("❌ No se encontró puerto Bluetooth funcional")
+
+    def emergency_disconnect(self):
+        """Desconexión de emergencia para recuperar control cuando se cuelga"""
+        try:
+            self.connection_status.set("🚨 Desconexión de emergencia...")
+            self.root.update_idletasks()
+            
+            # Forzar cierre de puerto serial
+            if hasattr(self, 'serial_port') and self.serial_port:
+                try:
+                    self.serial_port.close()
+                except:
+                    pass
+                self.serial_port = None
+                
+            # Resetear estado
+            self.is_connected = False
+            self.connect_button.config(text="Conectar")
+            
+            # Detener hilo de lectura si existe
+            if hasattr(self, 'reading_thread') and self.reading_thread:
+                try:
+                    self.reading_thread = None
+                except:
+                    pass
+                    
+            # Limpiar buffer
+            if hasattr(self, 'command_buffer'):
+                self.command_buffer.clear()
+                
+            self.connection_status.set("🚨 Desconexión de emergencia completada")
+            print("[EMERGENCY] Desconexión de emergencia ejecutada")
+            
+        except Exception as e:
+            self.connection_status.set(f"🚨 Emergency error: {str(e)}")
+            print(f"[EMERGENCY] Error: {e}")
 
     def force_connection(self):
         """Conectar directamente sin verificar PING (útil si Arduino ya está enviando datos)"""
@@ -1021,28 +1175,28 @@ class MotorControlGUI:
         
         # Manejar comandos de SPEED variable para avanzar de forma SEGURA
         if command == "FORWARD+":
-            # Incremento seguro de 2 SPEED por vez
-            self.forward_speed = min(255, self.forward_speed + 2)  # Incremento de 2
+            # Incremento seguro de 0.05 SPEED por vez
+            self.forward_speed = min(20, self.forward_speed + 0.05)  # Incremento de 0.05
             self.forward_speed_label.config(text=f"SPEED Avance: {self.forward_speed}")
             command = "FORWARD"  # Enviar FORWARD al Arduino
         elif command == "FORWARD-":
-            # Decremento seguro de 2 SPEED por vez (mínimo 0 para permitir parada completa)
-            self.forward_speed = max(0, self.forward_speed - 2)  # Decremento de 2
+            # Decremento seguro de 0.05 SPEED por vez (mínimo 0 para permitir parada completa)
+            self.forward_speed = max(0, self.forward_speed - 0.05)  # Decremento de 0.05
             self.forward_speed_label.config(text=f"SPEED Avance: {self.forward_speed}")
             command = "FORWARD"  # Enviar FORWARD al Arduino
         
         # Manejar comandos de SPEED variable para retroceder de forma SEGURA
         elif command == "BACKWARD+":
-            # Incremento seguro de 2 SPEED por vez
+            # Incremento seguro de 0.05 SPEED por vez
             old_speed = self.backward_speed
-            self.backward_speed = min(255, self.backward_speed + 2)  # Incremento de 2
+            self.backward_speed = min(20, self.backward_speed + 0.05)  # Incremento de 0.05
             self.backward_speed_label.config(text=f"SPEED Retroceso: {self.backward_speed}")
             print(f"[DEBUG] BACKWARD+: {old_speed} -> {self.backward_speed}")
             command = "BACKWARD"  # Enviar BACKWARD al Arduino
         elif command == "BACKWARD-":
-            # Decremento seguro de 2 SPEED por vez (mínimo 0 para permitir parada completa)
+            # Decremento seguro de 0.05 SPEED por vez (mínimo 0 para permitir parada completa)
             old_speed = self.backward_speed
-            self.backward_speed = max(0, self.backward_speed - 2)  # Decremento de 2
+            self.backward_speed = max(0, self.backward_speed - 0.05)  # Decremento de 0.05
             self.backward_speed_label.config(text=f"SPEED Retroceso: {self.backward_speed}")
             print(f"[DEBUG] BACKWARD-: {old_speed} -> {self.backward_speed}")
             command = "BACKWARD"  # Enviar BACKWARD al Arduino
@@ -1088,8 +1242,8 @@ class MotorControlGUI:
                     # Parada completa: ambas ruedas a 0 y resetear velocidades
                     self.current_pwm_lh = 0
                     self.current_pwm_rh = 0
-                    self.forward_speed = 2  # Resetear velocidad de avance a valor inicial
-                    self.backward_speed = 2  # Resetear velocidad de retroceso a valor inicial
+                    self.forward_speed = 0  # Resetear velocidad de avance a valor inicial
+                    self.backward_speed = 0  # Resetear velocidad de retroceso a valor inicial
                     full_command = f"{command}\n"
                     self.send_to_arduino(full_command.encode('utf-8'))
                     
@@ -1099,7 +1253,7 @@ class MotorControlGUI:
                     # Actualizar labels de velocidad
                     self.forward_speed_label.config(text=f"SPEED Avance: {self.forward_speed}")
                     self.backward_speed_label.config(text=f"SPEED Retroceso: {self.backward_speed}")
-                    print(f"[ROBOT DIFERENCIAL] STOP: PWM LH=0, RH=0, SPEEDS reset a 2")
+                    print(f"[ROBOT DIFERENCIAL] STOP: PWM LH=0, RH=0, SPEEDS reset a 0")
                     
                 else:
                     # Otros comandos se envían directamente
@@ -1778,14 +1932,26 @@ class MotorControlGUI:
         speed_lh = int(self.analog_lh_slider.get())
         speed_rh = int(self.analog_rh_slider.get())
         command = f"ANALOG_SPEED,{speed_lh},{speed_rh}"
-        self.send_robot_command(command)
+        
+        # CORECCIÓN: Enviar directamente al Arduino en lugar de usar send_robot_command
+        try:
+            full_command = f"{command}\n"
+            self.send_to_arduino(full_command.encode('utf-8'))
+            print(f"[ANALOG_SPEED] Enviado: {command} -> LH={speed_lh}, RH={speed_rh}")
+            
+            # Actualizar la interfaz para mostrar los valores PWM actuales
+            self.pin_states['pwm_lh'].set(str(speed_lh))
+            self.pin_states['pwm_rh'].set(str(speed_rh))
+            
+        except Exception as e:
+            print(f"[ERROR] No se pudo enviar ANALOG_SPEED: {e}")
         
     def analog_stop(self):
         """Parar motores en modo analógico y resetear velocidades"""
         self.analog_lh_slider.set(0)
         self.analog_rh_slider.set(0)
-        self.forward_speed = 2  # Resetear velocidad de avance a valor inicial
-        self.backward_speed = 2  # Resetear velocidad de retroceso a valor inicial
+        self.forward_speed = 0  # Resetear velocidad de avance a valor inicial
+        self.backward_speed = 0  # Resetear velocidad de retroceso a valor inicial
         self.forward_speed_label.config(text=f"SPEED Avance: {self.forward_speed}")
         self.backward_speed_label.config(text=f"SPEED Retroceso: {self.backward_speed}")
         self.update_analog_speed()

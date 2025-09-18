@@ -329,7 +329,7 @@ void setup() {
   target_speed_rh = 0;
   
   // Iniciar comunicación USB Serial
-  Serial.begin(115200);
+  Serial.begin(38400);  // Cambiado a 38400 para coincidir con interfaz
   delay(500);
   
   // Parar motores (estado inicial seguro) - esto ahora habilita motores DESPUÉS de configuración
