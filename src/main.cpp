@@ -1,590 +1,581 @@
+/*********************************************************************
+ *  JOSH NEWANS MOTOR CONTROL - Arduino Firmware
+ *  
+ *  Based on Josh Newans ros_arduino_bridge architecture
+ *  Adapted for existing hardware configuration:
+ *  - PWM_LH (Left Motor): Pin 9
+ *  - PWM_RH (Right Motor): Pin 6  
+ *  - Baudrate: 38400
+ *  - No encoders (simplified version)
+ *  
+ *  Commands supported:
+ *  - 'o <PWM1> <PWM2>' : Set raw PWM speeds (-255 to 255)
+ *  - 'r' : Reset/stop motors
+ *  - 'b' : Get baudrate
+ *  - 'p' : Ping test
+ *  
+ *  Hardware: Arduino Uno + ZS-X11H Motor Driver
+ *  Author: Adapted for motor_interface_v4 project
+ *********************************************************************/
+
 #include <Arduino.h>
+#include <string.h>  // for memset
+#include <stdlib.h>  // for atoi
+#include <math.h>    // for abs
+#include <EEPROM.h>  // for persistent PPR storage
+#include "robot_config.h"  // Configuración específica del robot
 
-// --- Pines para Nuevos Drivers de Motor ---
-// Motor Izquierdo (LH)
-#define ENABLE_LH 8     // ENABLE - Habilitar motor izquierdo (Cable blanco)
-#define DIR_LH 7        // DIRECTION - Dirección motor izquierdo (Cable amarillo)
-#define SPEED_LH 9      // SPEED - Señal analógica velocidad motor izquierdo (Cable azul - emula potenciómetro 10K)
-#define TACHO_LH 2      // TACÓMETRO - Sensores Hall motor izquierdo (Cable verde, INT0)
+// Hardware pin definitions (from robot_config.h)
+// PWM pins mantienen configuración actual
+// BAUDRATE definido en robot_config.h
 
-// Motor Derecho (RH) 
-#define ENABLE_RH 11    // ENABLE - Habilitar motor derecho (Cable blanco)
-#define DIR_RH 10       // DIRECTION - Dirección motor derecho (Cable amarillo)
-#define SPEED_RH 6      // SPEED - Señal analógica velocidad motor derecho (Cable azul - emula potenciómetro 10K)
-#define TACHO_RH 3      // TACÓMETRO - Sensores Hall motor derecho (Cable verde, INT1)
+// Command definitions (Josh Newans style)
+#define MOTOR_RAW_PWM  'o'
+#define GET_BAUDRATE   'b'
+#define RESET_MOTORS   'r'
+#define PING           'p'
+#define MOTOR_STOP     's'
+#define SET_PPR        'P'  // Set Pulses Per Revolution
+#define GET_PPR        'G'  // Get current PPR value
+#define START_CALIBRATION 'C'  // Start PPR calibration
+#define STOP_CALIBRATION  'S'  // Stop PPR calibration
+#define GET_CALIBRATION   'R'  // Get calibration Results
+#define DIAGNOSTIC_PINS   'D'  // Diagnostic pin reading
 
-// --- Constantes para cálculo de velocidad ---
-#define WHEEL_DIAMETER 0.22     // Diámetro rueda en metros (22 cm)
-#define WHEEL_CIRCUMFERENCE (PI * WHEEL_DIAMETER)  // Circunferencia = π × 0.22 = 0.6911 m
-#define PULSES_PER_REV 90       // 90 pulsos por revolución (encoder actualizado)
+// Motor identifiers
+#define LEFT  0
+#define RIGHT 1
 
-// --- Variables para Tacómetros y PID ---
-volatile unsigned long pulses_lh = 0;    // Contador pulsos motor izquierdo
-volatile unsigned long pulses_rh = 0;    // Contador pulsos motor derecho
-volatile float tic_lh, tac_lh = 0.0;     // Variables tiempo entre pulsos LH
-volatile float tic_rh, tac_rh = 0.0;     // Variables tiempo entre pulsos RH
-volatile float feedback_lh = 0.0;        // Feedback instantáneo motor izquierdo
-volatile float feedback_rh = 0.0;        // Feedback instantáneo motor derecho
-float rpm_lh = 0.0;                      // RPM motor izquierdo
-float rpm_rh = 0.0;                      // RPM motor derecho
-float kmh_lh = 0.0;                      // Velocidad km/h motor izquierdo
-float kmh_rh = 0.0;                      // Velocidad km/h motor derecho
-unsigned long last_speed_calc = 0;      // Última actualización de velocidad
+// Auto-stop safety feature
+#define AUTO_STOP_INTERVAL 2000  // 2 seconds
+unsigned long lastMotorCommand = 0;
 
-// --- Variables PID para motor izquierdo ---
-float target_lh = 0.0;                   // Target velocidad motor izquierdo
-float error_lh = 0.0, prevErr_lh = 0.0, errSum_lh = 0.0;
-float P_lh = 0.0, I_lh = 0.0, D_lh = 0.0, pid_lh = 0.0;
+// EEPROM addresses for persistent configuration
+#define EEPROM_PPR_ADDRESS 0
+#define EEPROM_MAGIC_ADDRESS 2
+#define EEPROM_MAGIC_VALUE 0xAB  // Magic number to check if EEPROM is initialized
 
-// --- Variables PID para motor derecho ---
-float target_rh = 0.0;                   // Target velocidad motor derecho  
-float error_rh = 0.0, prevErr_rh = 0.0, errSum_rh = 0.0;
-float P_rh = 0.0, I_rh = 0.0, D_rh = 0.0, pid_rh = 0.0;
+// Command parsing variables
+int arg = 0;
+int index = 0;
+char chr;
+char cmd;
+char argv1[16];
+char argv2[16];
+long arg1;
+long arg2;
 
-// --- Constantes PID (ajustables) ---
-float kp = 0.15, ki = 0.7, kd = 0.001;   // Constantes PID
-float maxSum = 50.0;                      // Límite integrador
-float fb_min = 104.0, fb_max = 46.0;     // Rango mapeo feedback (ms)
-float trgt_min = 12.0, trgt_max = 25.0;  // Rango target (velocidad analógica equivalente)
+// Function declarations - MUST be at top
+void resetCommand();
+int runCommand();
+void setMotorSpeeds(int leftSpeed, int rightSpeed);
+void setMotorSpeed(int motor, int speed);
+void sendTelemetry();
+void emergencyStop();
+void motorTest();
+void savePPRToEEPROM(int ppr);
+int loadPPRFromEEPROM();
+void initializeEEPROM();
+void startCalibration();
+void stopCalibration();
+void checkCalibrationPins();
+float calculatePPR();
+void diagnosticPins();
 
-// --- Variables de tiempo para PID ---
-float now, prvTime = 0.0, dt = 0.0;      // Variables tiempo PID
-bool pid_enabled = false;                 // Control PID activo/inactivo
-bool open_loop_mode = true;               // true = Lazo Abierto, false = Lazo Cerrado (PID)
+// Current motor speeds for tracking
+int current_pwm_left = 0;
+int current_pwm_right = 0;
+bool motors_enabled = false;
 
-// --- Variables de inversión de dirección ---
-bool invert_dir_lh = false;               // Invertir dirección motor izquierdo
-bool invert_dir_rh = false;               // Invertir dirección motor derecho
+// Dynamic configuration variables
+int current_pulses_per_rev = PULSES_PER_REV;
+float current_distance_per_pulse = DISTANCE_PER_PULSE_M;
 
-// --- Variables ---
-unsigned long last_data_time = 0;
-int current_speed_lh = 0;       // Velocidad analógica actual motor izquierdo (0-255)
-int current_speed_rh = 0;       // Velocidad analógica actual motor derecho (0-255)
-
-// --- Variables para rampa de aceleración ---
-int target_speed_lh = 0;        // Velocidad objetivo motor izquierdo
-int target_speed_rh = 0;        // Velocidad objetivo motor derecho
-unsigned long last_ramp_time = 0;
-bool ramp_active = false;
-#define RAMP_STEP 2      // Incremento por paso (cambiado de 5 a 2)
-#define RAMP_DELAY 50    // ms entre pasos
-
-// --- Funciones de interrupción para Tacómetros (3 sensores hall por motor) ---
-void tachoInterruptLH() {
-  pulses_lh++;
-  tic_lh = millis();
-  feedback_lh = tic_lh - tac_lh;  
-  tac_lh = tic_lh;
-  // Mapear tiempo entre pulsos a valor equivalente para PID
-  feedback_lh = map(feedback_lh, fb_min, fb_max, trgt_min, trgt_max);
-}
-
-void tachoInterruptRH() {
-  pulses_rh++;
-  tic_rh = millis();
-  feedback_rh = tic_rh - tac_rh;
-  tac_rh = tic_rh;
-  // Mapear tiempo entre pulsos a valor equivalente para PID
-  feedback_rh = map(feedback_rh, fb_min, fb_max, trgt_min, trgt_max);
-}
-
-// --- Función PID para motor izquierdo ---
-float calculatePID_LH() {
-  if (!pid_enabled) return target_lh; // Si PID deshabilitado, usar target directo
-  
-  noInterrupts();  
-  error_lh = target_lh - feedback_lh;  
-  interrupts();
-  
-  P_lh = kp * error_lh;
-  I_lh = ki * (errSum_lh = errSum_lh + (error_lh * dt)); 
-  errSum_lh = constrain(errSum_lh, -maxSum, maxSum);
-  D_lh = kd * (error_lh - prevErr_lh) / dt;  
-  prevErr_lh = error_lh;
-  
-  pid_lh = P_lh + I_lh + D_lh;
-  return constrain(pid_lh, 0, 255); // Límites PWM
-}
-
-// --- Función PID para motor derecho ---
-float calculatePID_RH() {
-  if (!pid_enabled) return target_rh; // Si PID deshabilitado, usar target directo
-  
-  noInterrupts();  
-  error_rh = target_rh - feedback_rh;  
-  interrupts();
-  
-  P_rh = kp * error_rh;
-  I_rh = ki * (errSum_rh = errSum_rh + (error_rh * dt)); 
-  errSum_rh = constrain(errSum_rh, -maxSum, maxSum);
-  D_rh = kd * (error_rh - prevErr_rh) / dt;  
-  prevErr_rh = error_rh;
-  
-  pid_rh = P_rh + I_rh + D_rh;
-  return constrain(pid_rh, 0, 255); // Límites PWM
-}
-// --- Función para calcular velocidades (mantenida para telemetría) ---
-void calculateSpeeds() {
-  unsigned long current_time = millis();
-  unsigned long time_diff = current_time - last_speed_calc;
-  
-  if (time_diff >= 100) { // Actualizar cada 100ms
-    // Calcular RPM basado en pulsos en el último período
-    static unsigned long prev_pulses_lh = 0;
-    static unsigned long prev_pulses_rh = 0;
-    
-    unsigned long delta_pulses_lh = pulses_lh - prev_pulses_lh;
-    unsigned long delta_pulses_rh = pulses_rh - prev_pulses_rh;
-    
-    // RPM = (delta_pulsos / pulsos_por_rev) * (60000ms / tiempo_ms)
-    rpm_lh = (float)(delta_pulses_lh * 60000) / (PULSES_PER_REV * time_diff);
-    rpm_rh = (float)(delta_pulses_rh * 60000) / (PULSES_PER_REV * time_diff);
-    
-    // Convertir RPM a km/h: (RPM * circunferencia_m * 60min) / 1000m
-    kmh_lh = (rpm_lh * WHEEL_CIRCUMFERENCE * 60) / 1000;
-    kmh_rh = (rpm_rh * WHEEL_CIRCUMFERENCE * 60) / 1000;
-    
-    // Si no hay actividad reciente, velocidad = 0
-    if (current_time - millis() > 500) { // Timeout para considerar motor parado
-      rpm_lh = 0.0;
-      kmh_lh = 0.0;
-      feedback_lh = 0.0; // Reset feedback para PID
-    }
-    if (current_time - millis() > 500) {
-      rpm_rh = 0.0;
-      kmh_rh = 0.0;
-      feedback_rh = 0.0; // Reset feedback para PID
-    }
-    
-    prev_pulses_lh = pulses_lh;
-    prev_pulses_rh = pulses_rh;
-    last_speed_calc = current_time;
-  }
-}
-
-// --- Funciones auxiliares para manejo de dirección con inversión ---
-void setDirection(bool is_forward) {
-  // Calcular dirección real considerando inversión
-  bool dir_lh_actual = is_forward;
-  bool dir_rh_actual = !is_forward;  // Robot diferencial: RH opuesto a LH
-  
-  // Aplicar inversión si está habilitada
-  if (invert_dir_lh) dir_lh_actual = !dir_lh_actual;
-  if (invert_dir_rh) dir_rh_actual = !dir_rh_actual;
-  
-  // Escribir direcciones a los pines
-  digitalWrite(DIR_LH, dir_lh_actual ? HIGH : LOW);
-  digitalWrite(DIR_RH, dir_rh_actual ? HIGH : LOW);
-}
-
-void setDirectionForTurn(char turn_direction) {
-  bool dir_lh_actual, dir_rh_actual;
-  
-  if (turn_direction == 'L') {
-    // Giro izquierda: LH para (dirección no importa), RH hacia adelante
-    dir_lh_actual = true;   // No importa porque LH será 0
-    dir_rh_actual = false;  // RH hacia adelante para robot diferencial
-  } else {
-    // Giro derecha: LH hacia adelante, RH para (dirección no importa)
-    dir_lh_actual = true;   // LH hacia adelante para robot diferencial
-    dir_rh_actual = false;  // No importa porque RH será 0
-  }
-  
-  // Aplicar inversión si está habilitada
-  if (invert_dir_lh) dir_lh_actual = !dir_lh_actual;
-  if (invert_dir_rh) dir_rh_actual = !dir_rh_actual;
-  
-  // Escribir direcciones a los pines
-  digitalWrite(DIR_LH, dir_lh_actual ? HIGH : LOW);
-  digitalWrite(DIR_RH, dir_rh_actual ? HIGH : LOW);
-}
-
-void stopMotors() {
-  // DETENER motores: ENABLE=LOW y SPEED=0
-  digitalWrite(ENABLE_LH, LOW);   // Deshabilitar motor izquierdo
-  digitalWrite(ENABLE_RH, LOW);   // Deshabilitar motor derecho
-  
-  // Velocidad a 0 (sin movimiento)
-  analogWrite(SPEED_LH, 0);
-  analogWrite(SPEED_RH, 0);
-  
-  // Dirección neutral (puede ser cualquiera cuando SPEED=0)
-  digitalWrite(DIR_LH, LOW);
-  digitalWrite(DIR_RH, LOW);
-  
-  // Reset variables de velocidad y PID
-  current_speed_lh = 0;
-  current_speed_rh = 0;
-  target_speed_lh = 0;
-  target_speed_rh = 0;
-  target_lh = 0.0;
-  target_rh = 0.0;
-  
-  // Reset acumuladores PID
-  errSum_lh = 0.0;
-  errSum_rh = 0.0;
-  prevErr_lh = 0.0;
-  prevErr_rh = 0.0;
-  
-  ramp_active = false;
-  pid_enabled = false;
-}
-
-void enableMotors() {
-  // HABILITAR motores: ENABLE=HIGH
-  digitalWrite(ENABLE_LH, HIGH);   // Habilitar motor izquierdo  
-  digitalWrite(ENABLE_RH, HIGH);   // Habilitar motor derecho
-}
-
-void emergencyStop() {
-  // Parada de emergencia inmediata - Sin rampa ni delays
-  digitalWrite(ENABLE_LH, LOW);   // Deshabilitar inmediatamente motor izquierdo
-  digitalWrite(ENABLE_RH, LOW);   // Deshabilitar inmediatamente motor derecho
-  
-  // Velocidad a 0 inmediatamente
-  analogWrite(SPEED_LH, 0);
-  analogWrite(SPEED_RH, 0);
-  
-  // Reset completo de variables
-  current_speed_lh = 0;
-  current_speed_rh = 0;
-  target_speed_lh = 0;
-  target_speed_rh = 0;
-  target_lh = 0.0;
-  target_rh = 0.0;
-  errSum_lh = 0.0;
-  errSum_rh = 0.0;
-  prevErr_lh = 0.0;
-  prevErr_rh = 0.0;
-  ramp_active = false;
-  pid_enabled = false;
-  
-  // Enviar alerta de seguridad via USB
-  Serial.println("EMERGENCY_STOP_ACTIVATED");
-}
-
-void updateRamp() {
-  if (!ramp_active) return;
-  
-  if (millis() - last_ramp_time >= RAMP_DELAY) {
-    last_ramp_time = millis();
-    bool ramp_complete = true;
-    
-    // Actualizar velocidad LH
-    if (current_speed_lh < target_speed_lh) {
-      current_speed_lh = min(current_speed_lh + RAMP_STEP, target_speed_lh);
-      ramp_complete = false;
-    } else if (current_speed_lh > target_speed_lh) {
-      current_speed_lh = max(current_speed_lh - RAMP_STEP, target_speed_lh);
-      ramp_complete = false;
-    }
-    
-    // Actualizar velocidad RH
-    if (current_speed_rh < target_speed_rh) {
-      current_speed_rh = min(current_speed_rh + RAMP_STEP, target_speed_rh);
-      ramp_complete = false;
-    } else if (current_speed_rh > target_speed_rh) {
-      current_speed_rh = max(current_speed_rh - RAMP_STEP, target_speed_rh);
-      ramp_complete = false;
-    }
-    
-    // Nota: PWM se aplica en el loop principal, no aquí
-    
-    if (ramp_complete) {
-      ramp_active = false;
-    }
-  }
-}
+// Calibration variables
+volatile unsigned long motor_pulse_count = 0;
+volatile unsigned long opto_revolution_count = 0;
+volatile bool calibration_active = false;
+volatile bool last_opto_state = false;
+volatile bool last_motor_pulse_state = false;
+unsigned long calibration_start_time = 0;
 
 void setup() {
-  // Configurar pines de nuevos drivers
-  pinMode(SPEED_LH, OUTPUT);    // Control velocidad motor izquierdo (PWM)
-  pinMode(DIR_LH, OUTPUT);      // Dirección motor izquierdo  
-  pinMode(ENABLE_LH, OUTPUT);   // Enable motor izquierdo
-  
-  pinMode(SPEED_RH, OUTPUT);    // Control velocidad motor derecho (PWM)
-  pinMode(DIR_RH, OUTPUT);      // Dirección motor derecho
-  pinMode(ENABLE_RH, OUTPUT);   // Enable motor derecho
-  
-  // Configurar Tacómetros con resistencias pull-up
-  pinMode(TACHO_LH, INPUT_PULLUP);  // Tacómetro motor izquierdo (3 hall sensors)
-  pinMode(TACHO_RH, INPUT_PULLUP);  // Tacómetro motor derecho (3 hall sensors)
-  
-  // Configurar interrupciones para Tacómetros
-  attachInterrupt(digitalPinToInterrupt(TACHO_LH), tachoInterruptLH, FALLING);
-  attachInterrupt(digitalPinToInterrupt(TACHO_RH), tachoInterruptRH, FALLING);
-  
-  // CRÍTICO: Inicializar PWM a 0 ANTES de habilitar motores
-  analogWrite(SPEED_LH, 0);        // PWM motor izquierdo = 0
-  analogWrite(SPEED_RH, 0);        // PWM motor derecho = 0
-  digitalWrite(DIR_LH, LOW);       // Dirección inicial segura
-  digitalWrite(DIR_RH, LOW);       // Dirección inicial segura
-  
-  // Inicializar variables de velocidad y PID
-  last_speed_calc = millis();
-  prvTime = millis();
-  current_speed_lh = 0;            // Asegurar variables en 0
-  current_speed_rh = 0;            // Asegurar variables en 0
-  target_speed_lh = 0;
-  target_speed_rh = 0;
-  
-  // Iniciar comunicación USB Serial
-  Serial.begin(38400);  // Cambiado a 38400 para coincidir con interfaz
+  // Initialize serial communication
+  Serial.begin(BAUDRATE);
   delay(500);
   
-  // Parar motores (estado inicial seguro) - esto ahora habilita motores DESPUÉS de configuración
-  stopMotors();
+  // Initialize EEPROM and load saved PPR
+  initializeEEPROM();
+  current_pulses_per_rev = loadPPRFromEEPROM();
+  current_distance_per_pulse = WHEEL_CIRCUMFERENCE_M / current_pulses_per_rev;
   
-  // Mensaje de inicio
-  Serial.println("ROBOT_INICIADO");
-  Serial.flush();
+  // Initialize motor pins
+  pinMode(PWM_LH_PIN, OUTPUT);
+  pinMode(PWM_RH_PIN, OUTPUT);
+  
+  // Initialize ZS-X11H control pins
+  pinMode(DIR_LH_PIN, OUTPUT);
+  pinMode(STOP_LH_PIN, OUTPUT);
+  pinMode(BRAKE_LH_PIN, OUTPUT);
+  pinMode(DIR_RH_PIN, OUTPUT);
+  pinMode(STOP_RH_PIN, OUTPUT);
+  pinMode(BRAKE_RH_PIN, OUTPUT);
+  
+  // Set initial ZS-X11H state: forward direction, not stopped, not braked
+  digitalWrite(DIR_LH_PIN, HIGH);    // Left forward
+  digitalWrite(STOP_LH_PIN, LOW);    // Left not stopped
+  digitalWrite(BRAKE_LH_PIN, LOW);   // Left not braked
+  digitalWrite(DIR_RH_PIN, HIGH);    // Right forward
+  digitalWrite(STOP_RH_PIN, LOW);    // Right not stopped
+  digitalWrite(BRAKE_RH_PIN, LOW);   // Right not braked
+  
+  // Initialize calibration pins
+  pinMode(OPTO_ENCODER_PIN, INPUT_PULLUP);    // Opto encoder input
+  pinMode(MOTOR_PULSE_PIN, INPUT_PULLUP);     // Motor pulse input
+  
+  // Start with motors stopped
+  setMotorSpeeds(0, 0);
+  motors_enabled = true;
+  
+  Serial.println("JOSH_NEWANS_MOTOR_CONTROL_READY");
+  Serial.print("BAUDRATE: ");
+  Serial.println(BAUDRATE);
+  Serial.println("Commands: o <PWM1> <PWM2>, r (reset), p (ping), s (stop), P <PPR> (set pulses/rev), G (get PPR), C (start cal), S (stop cal), R (get results), D (diagnostic)");
+  Serial.print("Robot Config: Wheel=");
+  Serial.print(WHEEL_DIAMETER_M * 100);
+  Serial.print("cm, Wheelbase=");
+  Serial.print(WHEELBASE_M * 100);
+  Serial.print("cm, Encoder=");
+  Serial.print(current_pulses_per_rev);
+  Serial.println("ppr");
+  Serial.println("Calibration: Connect opto encoder to pin 4, motor uses RIGHT Hall sensor (pin 3)");
 }
 
 void loop() {
-  // Calcular tiempo para PID
-  now = millis(); 
-  dt = (now - prvTime) / 1000.0; 
-  prvTime = now;
-  
-  // Actualizar rampa de aceleración o aplicar PID
-  if (pid_enabled) {
-      // Modo PID: calcular y aplicar control automático
-      float pid_output_lh = calculatePID_LH();
-      float pid_output_rh = calculatePID_RH();
-      
-      // Aplicar salida PID a los motores
-      analogWrite(SPEED_LH, (int)pid_output_lh);
-      analogWrite(SPEED_RH, (int)pid_output_rh);
-      
-      // Actualizar current_speed para telemetría
-      current_speed_lh = (int)pid_output_lh;
-      current_speed_rh = (int)pid_output_rh;
-    } else {
-      // Modo rampa tradicional (lazo abierto)
-      updateRamp();
-      
-      // CRÍTICO: Aplicar PWM siempre, incluso cuando la rampa no está activa
-      analogWrite(SPEED_LH, current_speed_lh);
-      analogWrite(SPEED_RH, current_speed_rh);
-    }
-  
-  // Calcular velocidades desde Tacómetros
-  calculateSpeeds();
-  
-  // Procesar comandos
-  if (Serial.available() > 0) {
-    String cmd = Serial.readStringUntil('\n');
-    cmd.trim();
+  // Process serial commands
+  while (Serial.available() > 0) {
+    chr = Serial.read();
     
-    // Confirmar recepción sin bloqueo
-    Serial.print("RECIBIDO:");
-    Serial.println(cmd);
-
-    if (cmd == "PING") {
-      Serial.println("READY");
-    } else if (cmd == "RESET" || cmd == "DISCONNECT") {
-      // Comando especial para limpiar estado y permitir desconexión
-      stopMotors();
-      pid_enabled = false;
-      ramp_active = false;
-      target_speed_lh = target_speed_rh = 0;
-      current_speed_lh = current_speed_rh = 0;
-      target_lh = target_rh = 0.0;
-      Serial.println("RESET_OK");
-      // Pequeña pausa para procesar desconexión
-      delay(50);
-    } else if (cmd.startsWith("PID_ON")) {
-      // Activar control PID: PID_ON,target_lh,target_rh
-      pid_enabled = true;
-      if (cmd.indexOf(',') > 0) {
-        String params = cmd.substring(7); // Después de "PID_ON,"
-        int comma1 = params.indexOf(',');
-        if (comma1 > 0) {
-          target_lh = params.substring(0, comma1).toFloat();
-          target_rh = params.substring(comma1 + 1).toFloat();
-        } else {
-          target_lh = target_rh = params.toFloat();
-        }
-      } else {
-        target_lh = target_rh = 15.0; // Target por defecto
+    // Command terminator (carriage return)
+    if (chr == 13 || chr == '\n') {
+      if (arg == 1) argv1[index] = '\0';
+      else if (arg == 2) argv2[index] = '\0';
+      runCommand();
+      resetCommand();
+    }
+    // Space delimiter for arguments
+    else if (chr == ' ') {
+      if (arg == 0) arg = 1;
+      else if (arg == 1) {
+        argv1[index] = '\0';
+        arg = 2;
+        index = 0;
       }
-      
-      // Configurar motores para PID con direcciones correctas usando función auxiliar
-      setDirection(true);  // Ambos motores hacia adelante para robot diferencial
-      
-      Serial.println("PID_ACTIVADO");
-    } else if (cmd == "PID_OFF") {
-      // Desactivar control PID
-      pid_enabled = false;
-      Serial.println("PID_DESACTIVADO");
-    } else if (cmd.startsWith("PID_TUNE")) {
-      // Ajustar parámetros PID: PID_TUNE,kp,ki,kd
-      String params = cmd.substring(9); // Después de "PID_TUNE,"
-      int comma1 = params.indexOf(',');
-      int comma2 = params.indexOf(',', comma1 + 1);
-      if (comma1 > 0 && comma2 > 0) {
-        kp = params.substring(0, comma1).toFloat();
-        ki = params.substring(comma1 + 1, comma2).toFloat();
-        kd = params.substring(comma2 + 1).toFloat();
-        Serial.println("PID_TUNEADO");
+    }
+    // Build command and arguments
+    else {
+      if (arg == 0) {
+        cmd = chr;
       }
-    } else if (cmd.startsWith("PID_TARGET")) {
-      // Cambiar target PID: PID_TARGET,target_lh,target_rh
-      if (pid_enabled) {
-        String params = cmd.substring(11); // Después de "PID_TARGET,"
-        int comma1 = params.indexOf(',');
-        if (comma1 > 0) {
-          target_lh = params.substring(0, comma1).toFloat();
-          target_rh = params.substring(comma1 + 1).toFloat();
-        } else {
-          target_lh = target_rh = params.toFloat();
-        }
-        Serial.println("TARGET_CAMBIADO");
+      else if (arg == 1) {
+        argv1[index] = chr;
+        index++;
       }
-    } else if (cmd == "OPEN_LOOP") {
-      // Activar modo lazo abierto
-      open_loop_mode = true;
-      pid_enabled = false;
-      Serial.println("LAZO_ABIERTO_ACTIVADO");
-    } else if (cmd == "CLOSED_LOOP") {
-      // Activar modo lazo cerrado (requiere targets)
-      open_loop_mode = false;
-      pid_enabled = true;
-      target_lh = target_rh = 15.0; // Target por defecto
-      Serial.println("LAZO_CERRADO_ACTIVADO");
-    } else if (cmd.startsWith("ANALOG_SPEED")) {
-      // Control directo de velocidad analógica: ANALOG_SPEED,lh,rh
-      if (open_loop_mode) {
-        String params = cmd.substring(13); // Después de "ANALOG_SPEED,"
-        int comma1 = params.indexOf(',');
-        if (comma1 > 0) {
-          int speed_lh = params.substring(0, comma1).toInt();
-          int speed_rh = params.substring(comma1 + 1).toInt();
-          speed_lh = constrain(speed_lh, 0, 255);
-          speed_rh = constrain(speed_rh, 0, 255);
-          
-          current_speed_lh = speed_lh;
-          current_speed_rh = speed_rh;
-          analogWrite(SPEED_LH, current_speed_lh);
-          analogWrite(SPEED_RH, current_speed_rh);
-          Serial.println("VELOCIDAD_ANALOGICA_SET");
-        }
-      } else {
-        Serial.println("ERROR_MODO_CERRADO_ACTIVO");
+      else if (arg == 2) {
+        argv2[index] = chr;
+        index++;
       }
-    } else if (cmd == "FORWARD" || cmd.startsWith("FORWARD,")) {
-      // Configurar direcciones para avanzar usando función auxiliar
-      enableMotors();              // Motores ya habilitados
-      setDirection(true);          // Configurar dirección hacia adelante con inversión
-      
-      // Manejar FORWARD con velocidad variable y rampa suave
-      if (cmd.startsWith("FORWARD,")) {
-        int speed_value = cmd.substring(8).toInt();
-        if (speed_value >= 0 && speed_value <= 255) {
-          target_speed_lh = speed_value; 
-          target_speed_rh = speed_value;
-        } else {
-          target_speed_lh = 200;
-          target_speed_rh = 200;
-        }
-      } else {
-        target_speed_lh = 200; 
-        target_speed_rh = 200;
-      }
-      ramp_active = true;
-      last_ramp_time = millis();
-    } else if (cmd.startsWith("BACKWARD")) {
-      // Configurar direcciones para retroceder usando función auxiliar
-      enableMotors();              // Motores ya habilitados
-      setDirection(false);         // Configurar dirección hacia atrás con inversión
-      
-      int speed = 150;
-      if (cmd.indexOf(',') > 0) {
-        speed = cmd.substring(cmd.indexOf(',') + 1).toInt();
-        speed = constrain(speed, 0, 255);
-      }
-      target_speed_lh = speed; 
-      target_speed_rh = speed;
-      ramp_active = true;
-      last_ramp_time = millis();
-    } else if (cmd.startsWith("LEFT")) {
-      // Giro izquierda diferencial: motor izquierdo PARA, derecho hacia adelante
-      enableMotors();              // Motores ya habilitados
-      setDirectionForTurn('L');    // Configurar direcciones para giro izquierda con inversión
-      
-      int speed = 14;  // PWM fijo para giros
-      if (cmd.indexOf(',') > 0) {
-        speed = cmd.substring(cmd.indexOf(',') + 1).toInt();
-        speed = constrain(speed, 0, 255);
-      }
-      target_speed_lh = 0;       // Motor izquierdo PARADO
-      target_speed_rh = speed;   // Motor derecho en movimiento
-      ramp_active = true;
-      last_ramp_time = millis();
-    } else if (cmd.startsWith("RIGHT")) {
-      // Giro derecha diferencial: motor derecho PARA, izquierdo hacia adelante
-      enableMotors();              // Motores ya habilitados
-      setDirectionForTurn('R');    // Configurar direcciones para giro derecha con inversión
-      
-      int speed = 14;  // PWM fijo para giros
-      if (cmd.indexOf(',') > 0) {
-        speed = cmd.substring(cmd.indexOf(',') + 1).toInt();
-        speed = constrain(speed, 0, 255);
-      }
-      target_speed_lh = speed;   // Motor izquierdo en movimiento
-      target_speed_rh = 0;      // Motor derecho PARADO
-      ramp_active = true;
-      last_ramp_time = millis();
-    } else if (cmd.startsWith("INVERT")) {
-      // Comando para invertir dirección: INVERT,L,1 o INVERT,R,0
-      if (cmd.indexOf(',') > 0) {
-        String params = cmd.substring(7); // Después de "INVERT,"
-        int comma_pos = params.indexOf(',');
-        if (comma_pos > 0) {
-          char motor = params.charAt(0);  // 'L' o 'R'
-          int state = params.substring(comma_pos + 1).toInt();  // 0 o 1
-          
-          if (motor == 'L') {
-            invert_dir_lh = (state == 1);
-            Serial.print("INVERT_LH_");
-            Serial.println(invert_dir_lh ? "ON" : "OFF");
-          } else if (motor == 'R') {
-            invert_dir_rh = (state == 1);
-            Serial.print("INVERT_RH_");
-            Serial.println(invert_dir_rh ? "ON" : "OFF");
-          }
-        }
-      }
-    } else if (cmd == "STOP") {
-      stopMotors();
     }
   }
-
-  // Enviar telemetría cada 1000ms (reducir aún más la frecuencia)
-  if (millis() - last_data_time >= 1000) {
-    last_data_time = millis();
-    
-    // Leer estado actual de los pines ENABLE
-    int enable_lh_state = digitalRead(ENABLE_LH);
-    int enable_rh_state = digitalRead(ENABLE_RH);
-    int dir_lh_state = digitalRead(DIR_LH);
-    int dir_rh_state = digitalRead(DIR_RH);
-    
-    // Construir mensaje completo con velocidades reales, datos PID y estado de pines
-    // Formato: DATA,speed_lh,speed_rh,rpm_lh,rpm_rh,kmh_lh,kmh_rh,pulses_lh,pulses_rh,pid_enabled,target_lh,target_rh,feedback_lh,feedback_rh,error_lh,error_rh,enable_lh,enable_rh,dir_lh,dir_rh,open_loop_mode
-    String data_msg = "DATA," + String(current_speed_lh) + "," + String(current_speed_rh) + "," +
-                      String(rpm_lh, 1) + "," + String(rpm_rh, 1) + "," +
-                      String(kmh_lh, 2) + "," + String(kmh_rh, 2) + "," +
-                      String(pulses_lh) + "," + String(pulses_rh) + "," +
-                      String(pid_enabled ? 1 : 0) + "," +
-                      String(target_lh, 1) + "," + String(target_rh, 1) + "," +
-                      String(feedback_lh, 2) + "," + String(feedback_rh, 2) + "," +
-                      String(error_lh, 2) + "," + String(error_rh, 2) + "," +
-                      String(enable_lh_state) + "," + String(enable_rh_state) + "," +
-                      String(dir_lh_state) + "," + String(dir_rh_state) + "," +
-                      String(open_loop_mode ? 1 : 0);
-    
-    // Envío sin bloqueo - NO usar flush() ni delay()
-    Serial.println(data_msg);
+  
+  // Auto-stop safety check (MEJORADO - solo si motores están en movimiento)
+  if (motors_enabled && (current_pwm_left != 0 || current_pwm_right != 0)) {
+    if ((millis() - lastMotorCommand) > AUTO_STOP_INTERVAL) {
+      setMotorSpeeds(0, 0);
+      Serial.println("AUTO_STOP_TRIGGERED");
+    }
   }
+  
+  // Check calibration pins if calibration is active
+  if (calibration_active) {
+    checkCalibrationPins();
+  }
+  
+  // Send telemetry every 100ms
+  static unsigned long last_telemetry = 0;
+  if (millis() - last_telemetry > 100) {
+    sendTelemetry();
+    last_telemetry = millis();
+  }
+}
+
+void resetCommand() {
+  cmd = '\0';
+  memset(argv1, 0, sizeof(argv1));
+  memset(argv2, 0, sizeof(argv2));
+  arg1 = 0;
+  arg2 = 0;
+  arg = 0;
+  index = 0;
+}
+
+int runCommand() {
+  arg1 = atoi(argv1);
+  arg2 = atoi(argv2);
+  
+  switch(cmd) {
+    case GET_BAUDRATE:
+      Serial.println(BAUDRATE);
+      break;
+      
+    case PING:
+      Serial.println("PONG");
+      break;
+      
+    case RESET_MOTORS:
+      setMotorSpeeds(0, 0);
+      Serial.println("MOTORS_RESET");
+      break;
+      
+    case MOTOR_STOP:
+      setMotorSpeeds(0, 0);
+      Serial.println("MOTORS_STOPPED");
+      break;
+      
+    case MOTOR_RAW_PWM:
+      // Josh Newans style: o <LEFT_PWM> <RIGHT_PWM>
+      lastMotorCommand = millis();
+      Serial.print("DEBUG: Comando PWM recibido - L=");
+      Serial.print(arg1);
+      Serial.print(" R=");
+      Serial.println(arg2);
+      setMotorSpeeds(arg1, arg2);
+      Serial.print("PWM_SET: L=");
+      Serial.print(arg1);
+      Serial.print(" R=");
+      Serial.println(arg2);
+      break;
+      
+    case SET_PPR:
+      // Set pulses per revolution: P <pulses>
+      if (arg1 >= 1 && arg1 <= 10000) {  // Validation range
+        current_pulses_per_rev = arg1;
+        current_distance_per_pulse = WHEEL_CIRCUMFERENCE_M / current_pulses_per_rev;
+        savePPRToEEPROM(current_pulses_per_rev);  // Save to EEPROM
+        Serial.print("PPR_SET: ");
+        Serial.print(current_pulses_per_rev);
+        Serial.print(" pulses/rev, ");
+        Serial.print(current_distance_per_pulse * 1000, 3);
+        Serial.println(" mm/pulse");
+      } else {
+        Serial.print("PPR_ERROR: Value ");
+        Serial.print(arg1);
+        Serial.println(" out of range (1-10000)");
+      }
+      break;
+      
+    case GET_PPR:
+      // Get current pulses per revolution
+      Serial.print("PPR_CURRENT: ");
+      Serial.print(current_pulses_per_rev);
+      Serial.print(" pulses/rev, ");
+      Serial.print(current_distance_per_pulse * 1000, 3);
+      Serial.println(" mm/pulse");
+      break;
+      
+    case START_CALIBRATION:
+      // Start PPR calibration
+      startCalibration();
+      break;
+      
+    case STOP_CALIBRATION:
+      // Stop PPR calibration
+      stopCalibration();
+      break;
+      
+    case GET_CALIBRATION:
+      // Get calibration results
+      if (opto_revolution_count > 0) {
+        float calculated_ppr = calculatePPR();
+        Serial.print("CALIBRATION_RESULT: ");
+        Serial.print(calculated_ppr, 2);
+        Serial.print(" PPR (");
+        Serial.print(motor_pulse_count);
+        Serial.print(" pulses / ");
+        Serial.print(opto_revolution_count);
+        Serial.println(" revolutions)");
+      } else {
+        Serial.println("CALIBRATION_ERROR: No revolutions detected");
+      }
+      break;
+      
+    case DIAGNOSTIC_PINS:
+      // Real-time pin diagnostic
+      diagnosticPins();
+      break;
+      
+    default:
+      Serial.print("UNKNOWN_COMMAND: ");
+      Serial.println(cmd);
+      break;
+  }
+  
+  return 0;
+}
+
+void setMotorSpeeds(int leftSpeed, int rightSpeed) {
+  setMotorSpeed(LEFT, leftSpeed);
+  setMotorSpeed(RIGHT, rightSpeed);
+}
+
+void setMotorSpeed(int motor, int speed) {
+  // Clamp speed to valid PWM range
+  if (speed > 255) speed = 255;
+  if (speed < -255) speed = -255;
+  
+  // Extract direction and PWM value
+  bool forward = (speed >= 0);
+  int pwm_value = abs(speed);
+  
+  Serial.print("DEBUG setMotorSpeed: motor=");
+  Serial.print(motor);
+  Serial.print(" speed=");
+  Serial.print(speed);
+  Serial.print(" pwm_value=");
+  Serial.println(pwm_value);
+  
+  if (motor == LEFT) {
+    // Set direction for left motor
+    digitalWrite(DIR_LH_PIN, forward ? HIGH : LOW);
+    
+    // Release STOP and BRAKE for movement
+    digitalWrite(STOP_LH_PIN, LOW);
+    digitalWrite(BRAKE_LH_PIN, LOW);
+    
+    // Set PWM
+    analogWrite(PWM_LH_PIN, pwm_value);
+    current_pwm_left = speed;
+    Serial.print("DEBUG: Left motor PWM=");
+    Serial.print(pwm_value);
+    Serial.print(" to pin ");
+    Serial.println(PWM_LH_PIN);
+  }
+  else if (motor == RIGHT) {
+    // Set direction for right motor
+    digitalWrite(DIR_RH_PIN, forward ? HIGH : LOW);
+    
+    // Release STOP and BRAKE for movement
+    digitalWrite(STOP_RH_PIN, LOW);
+    digitalWrite(BRAKE_RH_PIN, LOW);
+    
+    // Set PWM
+    analogWrite(PWM_RH_PIN, pwm_value);
+    current_pwm_right = speed;
+    Serial.print("DEBUG: Right motor PWM=");
+    Serial.print(pwm_value);
+    Serial.print(" to pin ");
+    Serial.println(PWM_RH_PIN);
+  }
+}
+
+void sendTelemetry() {
+  // Josh Newans style telemetry
+  Serial.print("DATA,");
+  Serial.print(current_pwm_left);
+  Serial.print(",");
+  Serial.print(current_pwm_right);
+  Serial.print(",");
+  Serial.print(millis());
+  Serial.print(",");
+  Serial.println(motors_enabled ? "ENABLED" : "DISABLED");
+}
+
+// Emergency stop function
+void emergencyStop() {
+  // Activate STOP and BRAKE for both motors
+  digitalWrite(STOP_LH_PIN, HIGH);
+  digitalWrite(BRAKE_LH_PIN, HIGH);
+  digitalWrite(STOP_RH_PIN, HIGH);
+  digitalWrite(BRAKE_RH_PIN, HIGH);
+  
+  // Set PWM to zero
+  analogWrite(PWM_LH_PIN, 0);
+  analogWrite(PWM_RH_PIN, 0);
+  
+  current_pwm_left = 0;
+  current_pwm_right = 0;
+  motors_enabled = false;
+  Serial.println("EMERGENCY_STOP");
+}
+
+// Test function for motor validation
+void motorTest() {
+  Serial.println("MOTOR_TEST_START");
+  
+  // Test left motor
+  Serial.println("Testing left motor...");
+  setMotorSpeed(LEFT, 100);
+  delay(1000);
+  setMotorSpeed(LEFT, 0);
+  delay(500);
+  
+  // Test right motor  
+  Serial.println("Testing right motor...");
+  setMotorSpeed(RIGHT, 100);
+  delay(1000);
+  setMotorSpeed(RIGHT, 0);
+  delay(500);
+  
+  // Test both motors
+  Serial.println("Testing both motors...");
+  setMotorSpeeds(100, 100);
+  delay(1000);
+  setMotorSpeeds(0, 0);
+  
+  Serial.println("MOTOR_TEST_COMPLETE");
+}
+
+// EEPROM functions for persistent PPR storage
+void initializeEEPROM() {
+  // Check if EEPROM has been initialized
+  if (EEPROM.read(EEPROM_MAGIC_ADDRESS) != EEPROM_MAGIC_VALUE) {
+    // First time initialization
+    EEPROM.write(EEPROM_MAGIC_ADDRESS, EEPROM_MAGIC_VALUE);
+    savePPRToEEPROM(PULSES_PER_REV);  // Save default PPR
+    Serial.println("EEPROM_INITIALIZED: Default PPR saved");
+  } else {
+    Serial.println("EEPROM_READY: Previous configuration found");
+  }
+}
+
+void savePPRToEEPROM(int ppr) {
+  // Save PPR as 2 bytes (int) to EEPROM
+  EEPROM.write(EEPROM_PPR_ADDRESS, ppr & 0xFF);         // Low byte
+  EEPROM.write(EEPROM_PPR_ADDRESS + 1, (ppr >> 8) & 0xFF); // High byte
+  Serial.print("EEPROM_SAVED: PPR ");
+  Serial.print(ppr);
+  Serial.println(" saved to EEPROM");
+}
+
+int loadPPRFromEEPROM() {
+  // Load PPR from EEPROM (2 bytes)
+  int ppr = EEPROM.read(EEPROM_PPR_ADDRESS) | (EEPROM.read(EEPROM_PPR_ADDRESS + 1) << 8);
+  
+  // Validation: if out of range, use default
+  if (ppr < 1 || ppr > 10000) {
+    ppr = PULSES_PER_REV;
+    Serial.print("EEPROM_INVALID: Using default PPR ");
+    Serial.println(ppr);
+  } else {
+    Serial.print("EEPROM_LOADED: PPR ");
+    Serial.print(ppr);
+    Serial.println(" loaded from EEPROM");
+  }
+  
+  return ppr;
+}
+
+// Calibration functions
+void startCalibration() {
+  motor_pulse_count = 0;
+  opto_revolution_count = 0;
+  calibration_active = true;
+  calibration_start_time = millis();
+  
+  // Read initial states
+  last_opto_state = digitalRead(OPTO_ENCODER_PIN);
+  last_motor_pulse_state = digitalRead(MOTOR_PULSE_PIN);
+  
+  Serial.println("CALIBRATION_STARTED: Connect opto encoder to pin 4, using RIGHT motor Hall sensor (pin 3)");
+  Serial.println("CALIBRATION_INFO: Run motor at constant speed and observe full revolutions");
+}
+
+void stopCalibration() {
+  calibration_active = false;
+  unsigned long calibration_time = millis() - calibration_start_time;
+  
+  Serial.println("CALIBRATION_STOPPED");
+  Serial.print("CALIBRATION_SUMMARY: ");
+  Serial.print(motor_pulse_count);
+  Serial.print(" motor pulses, ");
+  Serial.print(opto_revolution_count);
+  Serial.print(" revolutions in ");
+  Serial.print(calibration_time);
+  Serial.println(" ms");
+  
+  if (opto_revolution_count > 0) {
+    float calculated_ppr = calculatePPR();
+    Serial.print("CALCULATED_PPR: ");
+    Serial.print(calculated_ppr, 2);
+    Serial.println(" pulses/revolution");
+  }
+}
+
+void checkCalibrationPins() {
+  // Check opto encoder (revolution detection)
+  bool current_opto_state = digitalRead(OPTO_ENCODER_PIN);
+  if (current_opto_state != last_opto_state && current_opto_state == LOW) {
+    // Falling edge detected = one revolution completed
+    opto_revolution_count++;
+    Serial.print("REVOLUTION_DETECTED: ");
+    Serial.println(opto_revolution_count);
+  }
+  last_opto_state = current_opto_state;
+  
+  // Check motor pulse input
+  bool current_motor_pulse_state = digitalRead(MOTOR_PULSE_PIN);
+  if (current_motor_pulse_state != last_motor_pulse_state && current_motor_pulse_state == LOW) {
+    // Falling edge detected = one motor pulse
+    motor_pulse_count++;
+    
+    // Report every 100 pulses to avoid spam
+    if (motor_pulse_count % 100 == 0) {
+      Serial.print("MOTOR_PULSE_COUNT: ");
+      Serial.println(motor_pulse_count);
+    }
+  }
+  last_motor_pulse_state = current_motor_pulse_state;
+}
+
+float calculatePPR() {
+  if (opto_revolution_count == 0) return 0.0;
+  return (float)motor_pulse_count / (float)opto_revolution_count;
+}
+
+void diagnosticPins() {
+  Serial.println("=== PIN DIAGNOSTIC ===");
+  
+  // Read current states
+  bool opto_state = digitalRead(OPTO_ENCODER_PIN);
+  bool motor_pulse_state = digitalRead(MOTOR_PULSE_PIN);
+  bool left_hall_state = digitalRead(HALL_LH_PIN);
+  bool right_hall_state = digitalRead(HALL_RH_PIN);
+  
+  Serial.print("OPTO_ENCODER (Pin 4): ");
+  Serial.println(opto_state ? "HIGH" : "LOW");
+  
+  Serial.print("MOTOR_PULSE (Pin 3/RIGHT_HALL): ");
+  Serial.println(motor_pulse_state ? "HIGH" : "LOW");
+  
+  Serial.print("LEFT_HALL (Pin 2): ");
+  Serial.println(left_hall_state ? "HIGH" : "LOW");
+  
+  Serial.print("RIGHT_HALL (Pin 3): ");
+  Serial.println(right_hall_state ? "HIGH" : "LOW");
+  
+  Serial.print("Current PWM -> Left: ");
+  Serial.print(current_pwm_left);
+  Serial.print(", Right: ");
+  Serial.println(current_pwm_right);
+  
+  if (calibration_active) {
+    Serial.print("CALIBRATION ACTIVE - Motor pulses: ");
+    Serial.print(motor_pulse_count);
+    Serial.print(", Opto revolutions: ");
+    Serial.println(opto_revolution_count);
+  } else {
+    Serial.println("CALIBRATION INACTIVE");
+  }
+  
+  Serial.println("======================");
 }

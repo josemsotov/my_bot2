@@ -47,6 +47,16 @@ class RobotInterface:
         self.left_speed_var = tk.IntVar(value=0)
         self.right_speed_var = tk.IntVar(value=0)
         
+        # Variables de configuración PPR
+        self.current_ppr = tk.IntVar(value=90)  # Valor por defecto
+        self.ppr_entry_var = tk.StringVar(value="90")
+        
+        # Variables de calibración
+        self.calibration_active = tk.BooleanVar(value=False)
+        self.motor_pulses = tk.IntVar(value=0)
+        self.revolutions = tk.IntVar(value=0)
+        self.calculated_ppr = tk.DoubleVar(value=0.0)
+        
         # Variables de telemetría
         self.telemetry_data = {
             'temperatura': '0.0',
@@ -76,9 +86,9 @@ class RobotInterface:
         
         ttk.Label(connection_frame, text="Baudrate:").grid(row=0, column=2, sticky="w")
         self.baud_rate_combobox = ttk.Combobox(connection_frame, 
-                                               values=["38400", "115200", "9600", "57600"], 
+                                               values=["57600", "38400", "115200", "9600"], 
                                                width=10)
-        self.baud_rate_combobox.set("38400")  # Default a 38400
+        self.baud_rate_combobox.set("57600")  # Josh Newans compatible
         self.baud_rate_combobox.grid(row=0, column=3, padx=(5,10), sticky="w")
         
         # Fila 2: Botones de conexión
@@ -91,7 +101,7 @@ class RobotInterface:
                                                    pady=5, padx=(10,0), sticky="ew")
         
         # Fila 3: Tests específicos
-        ttk.Button(connection_frame, text="🧪 Test COM6", 
+        ttk.Button(connection_frame, text="🧪 Test COM12", 
                   command=self.test_com6_connection).grid(row=2, column=0, columnspan=2, 
                                                           pady=5, sticky="ew")
         
@@ -132,13 +142,97 @@ class RobotInterface:
         ttk.Button(emergency_frame, text="🛑 PARAR TODO", 
                   command=self.emergency_stop).pack(side="left", padx=5)
         ttk.Button(emergency_frame, text="⬆️ ADELANTE", 
-                  command=lambda: self.quick_move(100, 100)).pack(side="left", padx=5)
+                  command=self.increment_forward).pack(side="left", padx=5)
         ttk.Button(emergency_frame, text="⬇️ ATRÁS", 
-                  command=lambda: self.quick_move(-100, -100)).pack(side="left", padx=5)
+                  command=self.increment_backward).pack(side="left", padx=5)
         ttk.Button(emergency_frame, text="⬅️ IZQUIERDA", 
-                  command=lambda: self.quick_move(-50, 50)).pack(side="left", padx=5)
+                  command=self.increment_left_turn).pack(side="left", padx=5)
         ttk.Button(emergency_frame, text="➡️ DERECHA", 
-                  command=lambda: self.quick_move(50, -50)).pack(side="left", padx=5)
+                  command=self.increment_right_turn).pack(side="left", padx=5)
+        
+        # === FRAME DE CONFIGURACIÓN PPR ===
+        ppr_frame = ttk.LabelFrame(self.root, text="⚙️ CONFIGURACIÓN ENCODER", padding="10")
+        ppr_frame.pack(fill="x", padx=10, pady=5)
+        
+        # Mostrar PPR actual
+        ttk.Label(ppr_frame, text="Pulsos por Revolución (PPR):").grid(row=0, column=0, sticky="w")
+        self.current_ppr_label = ttk.Label(ppr_frame, text="90", foreground="green", font=("Arial", 10, "bold"))
+        self.current_ppr_label.grid(row=0, column=1, sticky="w", padx=(5,10))
+        
+        # Campo de entrada para nuevo PPR
+        ttk.Label(ppr_frame, text="Nuevo PPR:").grid(row=0, column=2, sticky="w", padx=(20,5))
+        self.ppr_entry = ttk.Entry(ppr_frame, textvariable=self.ppr_entry_var, width=8)
+        self.ppr_entry.grid(row=0, column=3, sticky="w", padx=(0,5))
+        
+        # Botones de configuración
+        ppr_buttons_frame = ttk.Frame(ppr_frame)
+        ppr_buttons_frame.grid(row=0, column=4, columnspan=2, sticky="w", padx=(10,0))
+        
+        ttk.Button(ppr_buttons_frame, text="📤 Aplicar", 
+                  command=self.set_ppr).pack(side="left", padx=2)
+        ttk.Button(ppr_buttons_frame, text="📥 Leer", 
+                  command=self.get_ppr).pack(side="left", padx=2)
+        ttk.Button(ppr_buttons_frame, text="🔄 Reset", 
+                  command=self.reset_ppr).pack(side="left", padx=2)
+        
+        # Información sobre conversión
+        info_frame = ttk.Frame(ppr_frame)
+        info_frame.grid(row=1, column=0, columnspan=6, sticky="ew", pady=(5,0))
+        
+        self.ppr_info_label = ttk.Label(info_frame, text="Distancia por pulso: 6.98 mm", 
+                                       foreground="blue", font=("Arial", 8))
+        self.ppr_info_label.pack(anchor="w")
+        
+        # === FRAME DE CALIBRACIÓN OPTO ENCODER ===
+        cal_frame = ttk.LabelFrame(self.root, text="🔬 CALIBRACIÓN OPTO ENCODER", padding="10")
+        cal_frame.pack(fill="x", padx=10, pady=5)
+        
+        # Instrucciones de conexión
+        instructions_frame = ttk.Frame(cal_frame)
+        instructions_frame.grid(row=0, column=0, columnspan=6, sticky="ew", pady=(0,10))
+        
+        ttk.Label(instructions_frame, text="📌 Conexiones:", font=("Arial", 9, "bold")).pack(anchor="w")
+        ttk.Label(instructions_frame, text="• Pin 4: Opto encoder (1 pulso por revolución)", 
+                 foreground="darkgreen").pack(anchor="w", padx=(20,0))
+        ttk.Label(instructions_frame, text="• Pin 5: Pulsos del motor driver", 
+                 foreground="darkgreen").pack(anchor="w", padx=(20,0))
+        
+        # Controles de calibración
+        controls_frame = ttk.Frame(cal_frame)
+        controls_frame.grid(row=1, column=0, columnspan=6, sticky="ew")
+        
+        # Botones de control
+        ttk.Button(controls_frame, text="▶️ Iniciar Calibración", 
+                  command=self.start_calibration).pack(side="left", padx=5)
+        ttk.Button(controls_frame, text="⏹️ Detener Calibración", 
+                  command=self.stop_calibration).pack(side="left", padx=5)
+        ttk.Button(controls_frame, text="📊 Ver Resultados", 
+                  command=self.get_calibration_results).pack(side="left", padx=5)
+        
+        # Indicador de estado
+        self.cal_status_label = ttk.Label(controls_frame, text="⚪ Desactivado", 
+                                         foreground="gray")
+        self.cal_status_label.pack(side="left", padx=(20,0))
+        
+        # Resultados de calibración
+        results_frame = ttk.Frame(cal_frame)
+        results_frame.grid(row=2, column=0, columnspan=6, sticky="ew", pady=(10,0))
+        
+        ttk.Label(results_frame, text="Pulsos del motor:").grid(row=0, column=0, sticky="w")
+        self.motor_pulses_label = ttk.Label(results_frame, text="0", foreground="blue", font=("Arial", 10, "bold"))
+        self.motor_pulses_label.grid(row=0, column=1, sticky="w", padx=(5,20))
+        
+        ttk.Label(results_frame, text="Revoluciones:").grid(row=0, column=2, sticky="w")
+        self.revolutions_label = ttk.Label(results_frame, text="0", foreground="blue", font=("Arial", 10, "bold"))
+        self.revolutions_label.grid(row=0, column=3, sticky="w", padx=(5,20))
+        
+        ttk.Label(results_frame, text="PPR Calculado:").grid(row=1, column=0, sticky="w")
+        self.calculated_ppr_label = ttk.Label(results_frame, text="0.00", foreground="red", font=("Arial", 10, "bold"))
+        self.calculated_ppr_label.grid(row=1, column=1, sticky="w", padx=(5,20))
+        
+        # Botón para aplicar PPR calculado
+        ttk.Button(results_frame, text="✅ Aplicar PPR Calculado", 
+                  command=self.apply_calculated_ppr).grid(row=1, column=2, columnspan=2, sticky="w", padx=(20,0))
         
         # === FRAME DE TELEMETRÍA ===
         telemetry_frame = ttk.LabelFrame(self.root, text="📊 TELEMETRÍA", padding="10")
@@ -233,10 +327,10 @@ class RobotInterface:
         
         self.port_combobox['values'] = sorted_ports
         if sorted_ports:
-            # Auto-seleccionar COM6 si está disponible, sino el primero
-            if 'COM6' in sorted_ports:
-                self.port_combobox.set('COM6')
-                print("✅ AUTO-SELECCIONADO: COM6 (Bluetooth preferido)")
+            # Auto-seleccionar COM12 si está disponible, sino el primero
+            if 'COM12' in sorted_ports:
+                self.port_combobox.set('COM12')
+                print("✅ AUTO-SELECCIONADO: COM12 (Arduino preferido)")
             else:
                 self.port_combobox.set(sorted_ports[0])
                 print(f"✅ AUTO-SELECCIONADO: {sorted_ports[0]}")
@@ -283,8 +377,8 @@ class RobotInterface:
                 self.root.update_idletasks()
                 
                 try:
-                    # Enviar PING
-                    self.serial_port.write(b"PING\n")
+                    # Enviar PING Josh Newans
+                    self.serial_port.write(b"p\r")  # Josh Newans ping command
                     self.serial_port.flush()
                     time.sleep(0.2)
                     
@@ -296,7 +390,11 @@ class RobotInterface:
                                 response = self.serial_port.readline().decode('utf-8', errors='ignore').strip()
                                 print(f"[CONEXIÓN] Respuesta: '{response}'")
                                 
-                                if response == "READY":
+                                if response == "PONG" or response == "JOSH_NEWANS_MOTOR_CONTROL_READY":
+                                    print("[CONEXIÓN] ✅ Josh Newans detectado!")
+                                    success = True
+                                    break
+                                elif response == "READY":
                                     print("[CONEXIÓN] ✅ READY recibido!")
                                     success = True
                                     break
@@ -366,9 +464,9 @@ class RobotInterface:
             self.log_message(error_msg)
 
     def test_com6_connection(self):
-        """Test específico para COM6 con diagnóstico detallado"""
-        port = "COM6"
-        baud_rate = "38400"
+        """Test específico para COM12 con diagnóstico detallado"""
+        port = "COM12"
+        baud_rate = "57600"
         
         self.connection_status.set(f"Estado: Probando {port} @ {baud_rate}...")
         self.root.update_idletasks()
@@ -401,7 +499,7 @@ class RobotInterface:
                 self.root.update_idletasks()
                 
                 try:
-                    test_serial.write(b"PING\n")
+                    test_serial.write(b"p\r")  # Josh Newans ping
                     test_serial.flush()
                     time.sleep(0.3)
                     
@@ -414,7 +512,9 @@ class RobotInterface:
                                 self.connection_status.set(f"Estado: Respuesta: '{response}'")
                                 self.root.update_idletasks()
                                 
-                                if response == "READY" or response.startswith("DATA,") or response == "ROBOT_INICIADO":
+                                if (response == "PONG" or response == "READY" or 
+                                    response.startswith("DATA,") or response == "ROBOT_INICIADO" or
+                                    response == "JOSH_NEWANS_MOTOR_CONTROL_READY"):
                                     success = True
                                     response_found = True
                                     break
@@ -562,10 +662,47 @@ class RobotInterface:
     def process_received_data(self, data):
         """Procesar datos recibidos del robot"""
         try:
+            # Filtrar mensajes AUTO_STOP_TRIGGERED para reducir ruido
+            if data == "AUTO_STOP_TRIGGERED":
+                # Solo mostrar cada 10 mensajes AUTO_STOP para reducir spam
+                if not hasattr(self, '_auto_stop_counter'):
+                    self._auto_stop_counter = 0
+                self._auto_stop_counter += 1
+                
+                if self._auto_stop_counter % 10 == 0:
+                    self.log_message(f"🛡️ Auto-stop activo (#{self._auto_stop_counter})")
+                return
+            
+            # Procesar telemetría Josh Newans: DATA,leftPWM,rightPWM,timestamp,status
             if data.startswith("DATA,"):
-                # Formato: DATA,temp,volt,curr,speed_l,speed_r,tacho_l,tacho_r
                 parts = data.split(',')
-                if len(parts) >= 8:
+                if len(parts) >= 5:  # Josh Newans format: DATA,leftPWM,rightPWM,timestamp,status
+                    with self.data_lock:
+                        # Josh Newans telemetry format
+                        left_pwm = self.safe_int(parts[1])
+                        right_pwm = self.safe_int(parts[2])
+                        timestamp = self.safe_int(parts[3])
+                        status = parts[4] if len(parts) > 4 else "UNKNOWN"
+                        
+                        # Actualizar telemetría con formato Josh Newans
+                        self.telemetry_data['velocidad_izq'] = str(left_pwm)
+                        self.telemetry_data['velocidad_der'] = str(right_pwm)
+                        self.telemetry_data['temperatura'] = "N/A"  # Josh Newans no envía temperatura
+                        self.telemetry_data['tension'] = "N/A"     # Josh Newans no envía tensión
+                        self.telemetry_data['corriente'] = "N/A"   # Josh Newans no envía corriente
+                        self.telemetry_data['tacho_izq'] = str(timestamp)  # Usar timestamp como referencia
+                        self.telemetry_data['tacho_der'] = status
+                    
+                    print(f"[DEBUG] PWM LH: {left_pwm}, RH: {right_pwm}")
+                    # Solo mostrar cada 5 telemetrías para reducir spam
+                    if not hasattr(self, '_telemetry_counter'):
+                        self._telemetry_counter = 0
+                    self._telemetry_counter += 1
+                    
+                    if self._telemetry_counter % 5 == 0:
+                        self.log_message(f"📊 PWM: L={left_pwm}, R={right_pwm}, Status={status}")
+                    
+                elif len(parts) >= 8:  # Formato anterior: DATA,temp,volt,curr,speed_l,speed_r,tacho_l,tacho_r
                     with self.data_lock:
                         self.telemetry_data['temperatura'] = f"{self.safe_float(parts[1], 0.0):.1f}"
                         self.telemetry_data['tension'] = f"{self.safe_float(parts[2], 0.0):.2f}"
@@ -578,17 +715,151 @@ class RobotInterface:
                     print(f"[TELEMETRÍA] ✅ Datos actualizados: T={self.telemetry_data['temperatura']}°C, "
                           f"V={self.telemetry_data['tension']}V")
                     
-            elif data == "READY":
-                self.log_message("🤖 Robot listo")
+            elif data == "READY" or data == "JOSH_NEWANS_MOTOR_CONTROL_READY":
+                self.log_message("🤖 Robot listo (Josh Newans)")
                 
             elif data == "ROBOT_INICIADO":
                 self.log_message("🚀 Robot iniciado")
                 
-            elif data.startswith("ERROR"):
+            elif data == "PONG":
+                self.log_message("🏓 Ping exitoso")
+                
+            elif data.startswith("PWM_SET:"):
+                self.log_message(f"⚡ {data}")
+                
+            elif data.startswith("MOTORS_"):
+                self.log_message(f"🔧 {data}")
+                
+            elif data.startswith("ERROR") or data.startswith("UNKNOWN_COMMAND"):
                 self.log_message(f"⚠️ {data}")
                 
+            elif data.startswith("BAUDRATE:") or data.startswith("Commands:"):
+                self.log_message(f"ℹ️ {data}")
+                
+            elif data.startswith("PPR_SET:"):
+                # Procesar respuesta de configuración PPR: PPR_SET: 90 pulses/rev, 6.981 mm/pulse
+                self.log_message(f"⚙️ {data}")
+                # Extraer valor PPR de la respuesta
+                if "pulses/rev" in data:
+                    try:
+                        ppr_part = data.split(":")[1].strip().split()[0]
+                        ppr_value = int(ppr_part)
+                        self.root.after(10, lambda: self.update_ppr_display(ppr_value))
+                    except (ValueError, IndexError):
+                        pass
+                        
+            elif data.startswith("PPR_CURRENT:"):
+                # Procesar respuesta de lectura PPR: PPR_CURRENT: 90 pulses/rev, 6.981 mm/pulse
+                self.log_message(f"📥 {data}")
+                # Extraer valor PPR de la respuesta
+                if "pulses/rev" in data:
+                    try:
+                        ppr_part = data.split(":")[1].strip().split()[0]
+                        ppr_value = int(ppr_part)
+                        self.root.after(10, lambda: self.update_ppr_display(ppr_value))
+                    except (ValueError, IndexError):
+                        pass
+                        
+            elif data.startswith("PPR_ERROR:"):
+                # Procesar errores PPR
+                self.log_message(f"❌ {data}")
+                
+            elif data.startswith("Robot Config:"):
+                # Procesar información inicial del robot incluyendo PPR
+                self.log_message(f"🤖 {data}")
+                # Extraer PPR del mensaje inicial: "Robot Config: Wheel=20cm, Wheelbase=70cm, Encoder=90ppr"
+                if "Encoder=" in data and "ppr" in data:
+                    try:
+                        encoder_part = data.split("Encoder=")[1].split("ppr")[0]
+                        ppr_value = int(encoder_part)
+                        self.root.after(10, lambda: self.update_ppr_display(ppr_value))
+                    except (ValueError, IndexError):
+                        pass
+                        
+            elif data.startswith("CALIBRATION_STARTED:"):
+                # Calibración iniciada
+                self.log_message(f"🔬 {data}")
+                self.calibration_active.set(True)
+                self.cal_status_label.config(text="🟢 Activo", foreground="green")
+                
+            elif data.startswith("CALIBRATION_STOPPED"):
+                # Calibración detenida
+                self.log_message(f"🔬 {data}")
+                self.calibration_active.set(False)
+                self.cal_status_label.config(text="🔴 Detenido", foreground="red")
+                
+            elif data.startswith("REVOLUTION_DETECTED:"):
+                # Revolución detectada por opto encoder
+                try:
+                    rev_count = int(data.split(":")[1].strip())
+                    self.revolutions.set(rev_count)
+                    self.root.after(10, self.update_calibration_display)
+                    self.log_message(f"🔄 Revolución #{rev_count} detectada")
+                except (ValueError, IndexError):
+                    self.log_message(f"🔬 {data}")
+                    
+            elif data.startswith("MOTOR_PULSE_COUNT:"):
+                # Conteo de pulsos del motor
+                try:
+                    pulse_count = int(data.split(":")[1].strip())
+                    self.motor_pulses.set(pulse_count)
+                    self.root.after(10, self.update_calibration_display)
+                except (ValueError, IndexError):
+                    self.log_message(f"🔬 {data}")
+                    
+            elif data.startswith("CALIBRATION_RESULT:"):
+                # Resultado de calibración con PPR calculado
+                self.log_message(f"📊 {data}")
+                # Extraer PPR calculado: "CALIBRATION_RESULT: 87.50 PPR (350 pulses / 4 revolutions)"
+                if "PPR" in data:
+                    try:
+                        ppr_part = data.split(":")[1].strip().split()[0]
+                        calculated_ppr = float(ppr_part)
+                        self.calculated_ppr.set(calculated_ppr)
+                        self.root.after(10, self.update_calibration_display)
+                    except (ValueError, IndexError):
+                        pass
+                        
+            elif data.startswith("CALIBRATION_SUMMARY:"):
+                # Resumen de calibración
+                self.log_message(f"📋 {data}")
+                # Extraer valores: "CALIBRATION_SUMMARY: 350 motor pulses, 4 revolutions in 5000 ms"
+                try:
+                    parts = data.split(":")
+                    if len(parts) > 1:
+                        summary = parts[1].strip()
+                        if "motor pulses" in summary and "revolutions" in summary:
+                            pulses_part = summary.split("motor pulses")[0].strip()
+                            revs_part = summary.split("motor pulses,")[1].split("revolutions")[0].strip()
+                            self.motor_pulses.set(int(pulses_part))
+                            self.revolutions.set(int(revs_part))
+                            self.root.after(10, self.update_calibration_display)
+                except (ValueError, IndexError):
+                    pass
+                    
+            elif data.startswith("CALCULATED_PPR:"):
+                # PPR calculado final
+                self.log_message(f"🧮 {data}")
+                try:
+                    ppr_value = float(data.split(":")[1].strip().split()[0])
+                    self.calculated_ppr.set(ppr_value)
+                    self.root.after(10, self.update_calibration_display)
+                except (ValueError, IndexError):
+                    pass
+                    
+            elif data.startswith("Calibration:"):
+                # Información de calibración
+                self.log_message(f"ℹ️ {data}")
+                
             else:
-                self.log_message(f"📡 {data}")
+                # Solo mostrar otros mensajes ocasionalmente para evitar spam
+                if len(data) > 0 and not data.isspace():
+                    if not hasattr(self, '_other_msg_counter'):
+                        self._other_msg_counter = 0
+                    self._other_msg_counter += 1
+                    
+                    if self._other_msg_counter % 20 == 0 or len(data) < 50:
+                        self.log_message(f"📡 {data}")
                 
         except Exception as e:
             print(f"[PROCESAMIENTO] ❌ Error procesando '{data}': {e}")
@@ -675,8 +946,8 @@ class RobotInterface:
         self.left_speed_label.config(text=str(left_speed))
         self.right_speed_label.config(text=str(right_speed))
         
-        # Enviar comando al robot
-        command = f"MOTOR,{left_speed},{right_speed}"
+        # Enviar comando Josh Newans: o <LEFT_PWM> <RIGHT_PWM>
+        command = f"o {left_speed} {right_speed}"
         self.send_command(command)
 
     def quick_move(self, left_speed, right_speed):
@@ -685,12 +956,167 @@ class RobotInterface:
         self.right_speed_var.set(right_speed)
         # update_motor_speeds se llamará automáticamente
 
+    def increment_forward(self):
+        """Incrementar velocidad hacia adelante en 1 PWM"""
+        current_left = self.left_speed_var.get()
+        current_right = self.right_speed_var.get()
+        # Incrementar ambos motores en +1 (máximo 255)
+        new_left = min(255, current_left + 1)
+        new_right = min(255, current_right + 1)
+        self.left_speed_var.set(new_left)
+        self.right_speed_var.set(new_right)
+
+    def increment_backward(self):
+        """Incrementar velocidad hacia atrás en 1 PWM"""
+        current_left = self.left_speed_var.get()
+        current_right = self.right_speed_var.get()
+        # Decrementar ambos motores en -1 (mínimo -255)
+        new_left = max(-255, current_left - 1)
+        new_right = max(-255, current_right - 1)
+        self.left_speed_var.set(new_left)
+        self.right_speed_var.set(new_right)
+
+    def increment_left_turn(self):
+        """Incrementar giro a la izquierda en 1 PWM"""
+        current_left = self.left_speed_var.get()
+        current_right = self.right_speed_var.get()
+        # Izquierda: motor izquierdo hacia atrás, derecho hacia adelante
+        new_left = max(-255, current_left - 1)
+        new_right = min(255, current_right + 1)
+        self.left_speed_var.set(new_left)
+        self.right_speed_var.set(new_right)
+
+    def increment_right_turn(self):
+        """Incrementar giro a la derecha en 1 PWM"""
+        current_left = self.left_speed_var.get()
+        current_right = self.right_speed_var.get()
+        # Derecha: motor izquierdo hacia adelante, derecho hacia atrás
+        new_left = min(255, current_left + 1)
+        new_right = max(-255, current_right - 1)
+        self.left_speed_var.set(new_left)
+        self.right_speed_var.set(new_right)
+
     def emergency_stop(self):
         """Parada de emergencia"""
         self.left_speed_var.set(0)
         self.right_speed_var.set(0)
-        self.send_command("STOP")
-        self.log_message("🛑 PARADA DE EMERGENCIA")
+        # Enviar comando Josh Newans para parar
+        self.send_command("r")  # Reset/stop command
+        self.log_message("🛑 PARADA DE EMERGENCIA (Josh Newans)")
+
+    def start_calibration(self):
+        """Iniciar calibración de opto encoder"""
+        try:
+            self.send_command("C")  # Start calibration command
+            self.calibration_active.set(True)
+            self.cal_status_label.config(text="🟢 Activo", foreground="green")
+            self.motor_pulses.set(0)
+            self.revolutions.set(0)
+            self.calculated_ppr.set(0.0)
+            self.update_calibration_display()
+            self.log_message("🔬 Calibración iniciada - Haz girar el motor a velocidad constante")
+        except Exception as e:
+            self.log_message(f"❌ Error iniciando calibración: {e}")
+
+    def stop_calibration(self):
+        """Detener calibración de opto encoder"""
+        try:
+            self.send_command("S")  # Stop calibration command  
+            self.calibration_active.set(False)
+            self.cal_status_label.config(text="🔴 Detenido", foreground="red")
+            self.log_message("🔬 Calibración detenida")
+        except Exception as e:
+            self.log_message(f"❌ Error deteniendo calibración: {e}")
+
+    def get_calibration_results(self):
+        """Obtener resultados de calibración"""
+        try:
+            self.send_command("R")  # Get calibration results
+            self.log_message("📊 Solicitando resultados de calibración...")
+        except Exception as e:
+            self.log_message(f"❌ Error obteniendo resultados: {e}")
+
+    def apply_calculated_ppr(self):
+        """Aplicar el PPR calculado por calibración"""
+        try:
+            calculated_value = self.calculated_ppr.get()
+            if calculated_value > 0:
+                # Redondear a entero más cercano
+                ppr_value = int(round(calculated_value))
+                self.ppr_entry_var.set(str(ppr_value))
+                self.set_ppr()
+                self.log_message(f"✅ PPR calculado aplicado: {ppr_value}")
+            else:
+                self.log_message("❌ No hay valor PPR calculado válido")
+        except Exception as e:
+            self.log_message(f"❌ Error aplicando PPR calculado: {e}")
+
+    def update_calibration_display(self):
+        """Actualizar la visualización de calibración"""
+        try:
+            self.motor_pulses_label.config(text=str(self.motor_pulses.get()))
+            self.revolutions_label.config(text=str(self.revolutions.get()))
+            self.calculated_ppr_label.config(text=f"{self.calculated_ppr.get():.2f}")
+        except Exception as e:
+            self.log_message(f"❌ Error actualizando display calibración: {e}")
+
+    def set_ppr(self):
+        """Configurar nuevos pulsos por revolución"""
+        try:
+            new_ppr = int(self.ppr_entry_var.get())
+            if new_ppr < 1 or new_ppr > 10000:
+                self.log_message(f"❌ PPR fuera de rango (1-10000): {new_ppr}")
+                return
+                
+            # Enviar comando PPR al Arduino
+            command = f"P {new_ppr}"
+            self.send_command(command)
+            self.log_message(f"📤 Configurando PPR: {new_ppr}")
+            
+            # Actualizar valor local después de un breve delay
+            self.root.after(100, self.get_ppr)
+            
+        except ValueError:
+            self.log_message("❌ PPR debe ser un número entero")
+        except Exception as e:
+            self.log_message(f"❌ Error configurando PPR: {e}")
+
+    def get_ppr(self):
+        """Leer valor actual de PPR del Arduino"""
+        try:
+            command = "G"
+            self.send_command(command)
+            self.log_message("📥 Solicitando PPR actual...")
+        except Exception as e:
+            self.log_message(f"❌ Error leyendo PPR: {e}")
+
+    def reset_ppr(self):
+        """Resetear PPR al valor por defecto (90)"""
+        try:
+            self.ppr_entry_var.set("90")
+            self.set_ppr()
+            self.log_message("🔄 PPR reseteado a 90")
+        except Exception as e:
+            self.log_message(f"❌ Error reseteando PPR: {e}")
+
+    def update_ppr_display(self, ppr_value):
+        """Actualizar la interfaz con el valor PPR actual"""
+        try:
+            ppr = int(ppr_value)
+            self.current_ppr.set(ppr)
+            self.current_ppr_label.config(text=str(ppr))
+            
+            # Calcular distancia por pulso (asumiendo rueda de 20cm)
+            wheel_circumference = 0.20 * 3.14159  # 20cm * π
+            distance_per_pulse = wheel_circumference / ppr * 1000  # en mm
+            
+            self.ppr_info_label.config(text=f"Distancia por pulso: {distance_per_pulse:.2f} mm")
+            self.log_message(f"✅ PPR actualizado: {ppr} ({distance_per_pulse:.2f} mm/pulso)")
+            
+        except ValueError:
+            self.log_message(f"❌ Valor PPR inválido: {ppr_value}")
+        except Exception as e:
+            self.log_message(f"❌ Error actualizando PPR: {e}")
 
     def run(self):
         """Ejecutar la aplicación"""

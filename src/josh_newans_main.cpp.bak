@@ -18,6 +18,10 @@
  *  Author: Adapted for motor_interface_v4 project
  *********************************************************************/
 
+#include <Arduino.h>
+#include <string.h>  // for memset
+#include <stdlib.h>  // for atoi
+
 // Hardware pin definitions (matching current setup)
 #define PWM_LH_PIN 9      // Left motor PWM
 #define PWM_RH_PIN 6      // Right motor PWM

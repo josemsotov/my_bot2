@@ -193,7 +193,7 @@ class JoshNewansMotorInterface:
         settings_frame = ttk.LabelFrame(conn_frame, text="⚙️ Josh Newans Protocol Settings", padding="10")
         settings_frame.pack(fill="x", padx=10, pady=5)
         
-        ttk.Label(settings_frame, text="✅ Baudrate: 38400 (Josh Newans compatible)").pack(anchor="w", pady=2)
+        ttk.Label(settings_frame, text="✅ Baudrate: 57600 (Josh Newans compatible)").pack(anchor="w", pady=2)
         ttk.Label(settings_frame, text="✅ Command Format: Single letter + arguments").pack(anchor="w", pady=2)
         ttk.Label(settings_frame, text="✅ Terminator: Carriage Return (CR)").pack(anchor="w", pady=2)
         ttk.Label(settings_frame, text="✅ Auto-stop: 2 seconds (safety feature)").pack(anchor="w", pady=2)
@@ -269,11 +269,11 @@ class JoshNewansMotorInterface:
         """Connect to serial port"""
         port = self.port_var.get()
         try:
-            self.log_message(f"🔌 Connecting to {port} @ 38400...")
+            self.log_message(f"🔌 Connecting to {port} @ 57600...")
             
             self.serial_port = serial.Serial(
                 port=port,
-                baudrate=38400,  # Josh Newans compatible
+                baudrate=57600,  # Josh Newans compatible
                 timeout=2,
                 write_timeout=2
             )
